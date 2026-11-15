@@ -331,3 +331,10 @@ force   = 1.0 / (1 + 0.75 * level)
   - 代码机制不再把 presentation link 固定画成灰色虚线；`_drawPresentationLinks` 按 `link.kind` 取类型：structure 蓝实线、reference 蓝虚线、extend 金虚线，与数据边图例一致。
   - 背景边构造仍原样透传 `link.kind`，因此 extend 会进入背景类型/着色链路。
   - L0_1 UI 回归改为读取 `_presentationLinkDraws`，不再匹配旧灰色虚线样式；1 passed。
+- 2026-11-15 修正：橙色 extend 保留 + node-002 进入 LL reference 子图：
+  - 人确认展示 links 改为 extend 后的橙色线就是想要的；恢复 `demo-groups.json` 的 5 条 extend link 与 `_drawPresentationLinks` 按 kind 着色（已重放被误撤回的提交）。
+  - 子图归属按 **reference 连通分量**：`multilevelReferenceComponent()` 只沿 reference 边 BFS，extend 不参与归属。
+  - 节点点击：reference 分量 > 1 时调用 `enterMultilevelReferenceComponent()`，显示该分量的节点/边/组；node-002 因此进入 LL 子图，而不是伪 leaf。
+  - 返回：进入分量站时创建 ghost A（label=上一站标题，targetId=被点击节点），点击 ghost 返回上一站；`返回上一站` 节点不再丢失。
+  - 同 origin / 同 componentKey 的重入被阻止；`hollowNodeId` 给被点击节点。
+  - dev CDP：root LL 点 node-002 → stack `LL / 第二个知识点`，ghost:A=true；点击 ghost → 回 LL，ghost 清除。
