@@ -42,3 +42,12 @@ def test_dimension_selector_removed_from_multilevel_toolbar() -> None:
     assert 'class="graph-multilevel-dimension"' not in src
     assert 'class="graph-multilevel-expand' in src
 
+
+def test_navigation_requires_real_subgraph_and_blocks_reentry() -> None:
+    """2026-11-15：有关联边 ≠ 有知识子图；无子图节点不得造伪 leaf。"""
+    src = _src()
+    assert "multilevelVisibleAssociationTarget" not in src
+    assert "sameAsCurrentOrigin" in src
+    assert "subgraphIds.includes(String(node_id)) && !sameAsCurrentOrigin" in src
+    assert "curEntry.originNodeId != null" in src
+

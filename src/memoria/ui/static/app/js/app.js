@@ -2050,19 +2050,6 @@ async function call(fn, ...args) {
     return true;
   }
 
-  /** 当前图谱中已显示的关联边，且 nodeId 是它的目标端 ⇒ 该节点可导航。 */
-  function multilevelVisibleAssociationTarget(nodeId) {
-    const id = String(nodeId || "");
-    if (!id) return false;
-    const renderer = state.graphMultilevel?.mounted?.renderer;
-    const edges = renderer && Array.isArray(renderer._edgeList) ? renderer._edgeList : [];
-    return edges.some((e) => {
-      if (String(e?.type) !== "extend" || e?.presence === "suppressed") return false;
-      const ends = multilevelEdgeEnds(e);
-      return !!ends && String(ends.target) === id;
-    });
-  }
-
   function enterMultilevelGroup(groupId) {
     const g = state.graphMultilevel;
     const mounted = g?.mounted;
@@ -2987,11 +2974,12 @@ async function call(fn, ...args) {
           return;
         }
         openGraphEditorJumpPreview(node_id);
-        // 节点导航能力：显式 subgraph_nodes，或当前图谱中“已显示的关联边”把它作为目标端。
-        // 关联边只提供导航；不改变节点的连通子图归属。
+        // 节点导航能力必须由真实子图能力决定：presentation.subgraph_nodes。
+        // 仅“有关联边”不等于有知识子图；无子图的关联目标不得造出伪 leaf。
         const subgraphIds = (multilevelPresentation().subgraph_nodes || []).map(String);
-        const associationTarget = multilevelVisibleAssociationTarget(node_id);
-        const wantsSubgraph = subgraphIds.includes(String(node_id)) || associationTarget;
+        const sameAsCurrentOrigin = !!curEntry && curEntry.originNodeId != null
+          && String(curEntry.originNodeId) === String(node_id);
+        const wantsSubgraph = subgraphIds.includes(String(node_id)) && !sameAsCurrentOrigin;
         if (wantsSubgraph) {
           if (drill && drill.stack.length >= 1) {
             window.setTimeout(() => enterMultilevelNode(node_id), 140);
