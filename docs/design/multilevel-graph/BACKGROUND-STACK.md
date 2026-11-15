@@ -280,3 +280,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - 修复前：返回 C2 从布局环位置 (333,229) 开始，丢了拖动位置。
   - 修复后：进入时记录被点击簇的 `returnSeed`；返回时把它并入背景层位置，`update` 在 `_syncGroups/_syncScene` 后对 group 节点应用该位置，再让力作用。返回 20ms 位于 (219,369)，320ms 力收敛到 (222,372)，forceFrames 3→39。
   - 根站拖动 `L0_1` 同类验证：seed (371,250) → 力后 (369,248)，forceFrames 4→46。
+- 2026-11-15 复现并修正“簇节点虚线/悬停消失”：
+  - 复现路径：进入 L0_1 站，存在 `ghost:A`；悬停 `node-001` 时观察各 group 节点。
+  - 代码检查：虚线六边形来自 `_paintGhost()`（背景入口幽灵，label L0_1），不是 `_paintGroupCluster`；簇节点本身只有实心/空心。
+  - 消失原因：`_paintGroupCluster` 对非直连簇使用 `globalAlpha=0.22`，在深色背景上几乎不可见。
+  - 修复：ghost 改成白色实线空心（去掉 `setLineDash([4,2])`），并按 hover 直连规则调暗；非直连簇 dim alpha 提到 0.48，ghost dim 用 0.38。
