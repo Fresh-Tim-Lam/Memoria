@@ -28,6 +28,16 @@ python tools\dev-annotator\inject_via_cdp.py 9222
 
 批注板在右下角；Alt+Shift+A 开关点选；点元素后编辑文字/批注，导出 `memoria-annotations.jsonl`。
 
+点选图谱 `<canvas>` 时，批注会自动记录：
+
+```text
+graph.node_id / node_kind / node_label
+graph.station
+graph.world_point / canvas_point / camera
+```
+
+标记会按 world_point + 当前 camera 跟随节点；导出 JSONL 里直接带 `graph` 字段，便于后续精确定位节点。
+
 ## 限制
 
 - KPs/边是机器候选，不是人类 gold；
