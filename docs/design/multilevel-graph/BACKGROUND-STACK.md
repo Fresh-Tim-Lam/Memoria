@@ -326,8 +326,3 @@ force   = 1.0 / (1 + 0.75 * level)
   - 实现：删除 displayed-extend-target 判据；只有 `subgraph_nodes` 且 `node_id !== curEntry.originNodeId` 才导航；同一节点重复点击只预览，不压栈。
   - 沙箱清理：删除临时边 `extend|node-012|node-002`，重建 graph（12 边）；`node-012/node-013` 补入 sandbox `subgraph_nodes`，保留真实关联子图节点的导航。
   - dev CDP：root 点 node-002 → stack 仍 LL；011 leaf → node-012 → 联想子图知识点 A；在 012 leaf 连点 node-012 三次 stack 不变。
-- 2026-11-15 展示 links 的 ref→extend（人）：
-  - sandbox `demo-groups.json` 中 5 条展示 link 的 `kind` 由 `reference` 改为 `extend`（node-010→006/007、006→005、007→005、011→013）。
-  - 代码机制不再把 presentation link 固定画成灰色虚线；`_drawPresentationLinks` 按 `link.kind` 取类型：structure 蓝实线、reference 蓝虚线、extend 金虚线，与数据边图例一致。
-  - 背景边构造仍原样透传 `link.kind`，因此 extend 会进入背景类型/着色链路。
-  - L0_1 UI 回归改为读取 `_presentationLinkDraws`，不再匹配旧灰色虚线样式；1 passed。
