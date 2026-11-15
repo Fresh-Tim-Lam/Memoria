@@ -249,3 +249,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - 修复 1：已在某簇自己的站内时，再点该簇 → `backMultilevelView()`，不再压入同一个簇。
   - 修复 2：`applyMultilevelView` 先挂背景层/幽灵，最后 `restoreViewState`；`renderer.render` 接受 `viewState`，在 draw 前恢复位置/相机并跳过入场力动画，避免先画新布局造成闪一下。
   - dev CDP：L0_2 进入/返回前后 `captureViewState` 位置 diff count=0、max=0、camera 相同；空簇 `L_ASSOC` 再点返回 `新联想知识点`。
+- 2026-11-15 返回改为“原地剪掉子站节点”：
+  - 人指出不对称：进入簇是真正添加节点让力分布，返回却是直接恢复现场。
+  - 修复：返回不再走 `render` 重建，而走 `renderer.update(parentVm, {viewState})`：在现有场景上 project 父站 VM，移除只属于子站的节点，父站节点使用 snapshot 位置保位，不启动力重排/relax；相机/选中在 draw 前恢复。
+  - `renderer.update` 新增 viewState 分支：`relayout=false`、`prevPositions=viewState.positions`、draw 前 `restoreViewState`。
+  - dev CDP：L0_2 进入/返回位置 diff count=0、max=0，camera 完全一致；空簇自身点击返回正常。
