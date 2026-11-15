@@ -292,3 +292,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - 现象：从关联 leaf 点桥返回后，父站节点仍保持空心；原因是 `navHollow` 把 selected/selectedGroup 也算成空心，`backMultilevelView` 返回后又会 select 最高度节点。
   - 修复：空心只来自 hovered 或 `_hollowNodeId`；selected/selectedGroup 不再触发行空；`applyMultilevelView({fromBack:true})` 将 hollowNodeId 清为 null。
   - dev CDP：leaf hollow=node-006 → 点桥返回 L0_1：hollow=None、selected=node-001；悬停 node-001 仍空心。
+- 2026-11-15 节点导航能力必须显式声明（修正“反复点击叠层”）：
+  - 现象：返回后继续点桥节点/普通 hub，只因它有 extend 边就再次进入子图，栈无限加深；点击“空心”返回要点很多下。
+  - 根因：`multilevelHasAssociationEdge()` 把“有 extend 边”误当成“有子图导航能力”，且返回后的 selected 又被误当成空心。
+  - 修复：删除该宽泛判据；只有 `presentation.subgraph_nodes` 显式声明入口的节点才导航。extend 边只表达语义关系，不等于可下钻。桥/普通 hub 点击只预览。
+  - dev CDP：leaf hollow=node-001 → 点击回 L0_1（hollow 清空）；连续点 node-001 5 次 stack 保持 LL/L0_1；node-006 不导航；node-010 仍进入其声明子图。
