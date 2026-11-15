@@ -1,4 +1,4 @@
-# 背景栈视图设计（Background Stack）
+﻿# 背景栈视图设计（Background Stack）
 
 > 状态：**待多人研讨**（人提出，2026-11-06）；0.5 HOLD；未实现、未发布。
 > 替代：点击子图节点后“硬切换视图 + 返回按钮”的交互（task-389）。
@@ -244,3 +244,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - 人：簇节点也是，哪怕里面什么都没有，也得进入；这是封装好的行为，不是按涂改指引打补丁。
   - 实现：`enterMultilevelGroup` 去掉 `nodes.length === 0` 的早退；空簇不造伪节点，而是把簇自身加入 childPresentation.groups（member_ids=[]），并清空上一站背景/幽灵。进入后只渲染簇节点本身。
   - dev CDP：从 `新联想知识点` leaf 点击 `L_ASSOC` → stack 增加 `L_ASSOC`，VM=[]，visible=`group:demo:L_ASSOC`（kind=cluster，label=L_ASSOC）。
+- 2026-11-15 返回上一站不重排/不闪：
+  - 症状：点击 L0_2 进入后返回，L0_2 不在原位置，整个画面像刷新；空簇站内点簇自己回不去。
+  - 修复 1：已在某簇自己的站内时，再点该簇 → `backMultilevelView()`，不再压入同一个簇。
+  - 修复 2：`applyMultilevelView` 先挂背景层/幽灵，最后 `restoreViewState`；`renderer.render` 接受 `viewState`，在 draw 前恢复位置/相机并跳过入场力动画，避免先画新布局造成闪一下。
+  - dev CDP：L0_2 进入/返回前后 `captureViewState` 位置 diff count=0、max=0、camera 相同；空簇 `L_ASSOC` 再点返回 `新联想知识点`。
