@@ -2070,6 +2070,8 @@ async function call(fn, ...args) {
     if (!drill || !mounted?.renderer || !host) return false;
     const current = drill.stack[drill.stack.length - 1];
     if (!current) return false;
+    // 2026-11-15（人）：进入簇子图同样是“背景化强弱”的过渡，不是硬切站现场。
+    const enterFrame = mounted.renderer.captureFrame?.();
     const groups = Array.isArray(current.presentation?.groups) ? current.presentation.groups : [];
     const group = groups.find((x) => String(x.group_id) === String(groupId));
     if (!group) return false;
@@ -2204,6 +2206,7 @@ async function call(fn, ...args) {
     };
     drill.stack.push(nextEntry);
     applyMultilevelView(nextEntry);
+    if (enterFrame) mounted.renderer.fadeOutFrame?.(enterFrame, 180);
     return true;
   }
 
@@ -2447,9 +2450,12 @@ async function call(fn, ...args) {
     const drill = state.graphMultilevel?.drill;
     if (!drill || drill.stack.length <= 1) return false;
     const childSelected = state.graphMultilevel?.mounted?.renderer?._selectedId || null;
+    // 2026-11-15（人）：返回不是瞬间换站现场，而是把旧站画布作为“背景化”层淡出。
+    const frame = state.graphMultilevel?.mounted?.renderer?.captureFrame?.();
     drill.stack.pop();
     const parent = drill.stack[drill.stack.length - 1];
     applyMultilevelView(parent);
+    if (frame) state.graphMultilevel?.mounted?.renderer?.fadeOutFrame?.(frame, 180);
     const ids = new Set((parent.vm.nodes || []).map((n) => String(n.id)));
     let target = childSelected && ids.has(String(childSelected)) ? String(childSelected) : null;
     if (!target) target = multilevelHighestDegreeNode(parent.vm, parent.presentation);

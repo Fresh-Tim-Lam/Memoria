@@ -685,6 +685,9 @@
       this._drawScheduled = false;
       this._forceHold = false;
       this._hoverId = null;
+      this._fadeFrame = null;
+      this._fadeStart = 0;
+      this._fadeDuration = 0;
       this._selection = null;
       this._selectedId = null;
       this._selectedGroupId = null;
@@ -1901,6 +1904,58 @@
       return true;
     }
 
+    /**
+     * 2026-11-15：返回上一站用画布帧交叉淡出来表达“背景化强弱”，
+     * 而不是瞬间换一张站现场（避免闪）。
+     */
+    captureFrame() {
+      const src = this._canvas;
+      if (!src || !src.width || !src.height) return null;
+      const doc = src.ownerDocument;
+      if (!doc || typeof doc.createElement !== "function") return null;
+      const off = doc.createElement("canvas");
+      off.width = src.width;
+      off.height = src.height;
+      const c2 = off.getContext && off.getContext("2d");
+      if (!c2 || typeof c2.drawImage !== "function") return null;
+      c2.drawImage(src, 0, 0);
+      return off;
+    }
+
+    fadeOutFrame(frame, durationMs = 180) {
+      if (!frame) return false;
+      this._fadeFrame = frame;
+      this._fadeStart = (typeof performance !== "undefined" && performance.now)
+        ? performance.now()
+        : Date.now();
+      this._fadeDuration = Math.max(0, Number(durationMs) || 0);
+      if (this._ctx) this._draw();
+      return true;
+    }
+
+    _drawFadeFrame(ctx) {
+      if (!this._fadeFrame) return;
+      const now = (typeof performance !== "undefined" && performance.now)
+        ? performance.now()
+        : Date.now();
+      const t = this._fadeDuration <= 0 ? 1 : Math.min(1, (now - this._fadeStart) / this._fadeDuration);
+      ctx.save?.();
+      if (ctx.setTransform) ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (ctx.globalAlpha !== undefined) ctx.globalAlpha = 1 - t;
+      ctx.drawImage(this._fadeFrame, 0, 0);
+      ctx.restore?.();
+      if (t >= 1) {
+        this._fadeFrame = null;
+        return;
+      }
+      const schedule = (typeof requestAnimationFrame === "function")
+        ? requestAnimationFrame
+        : (fn) => setTimeout(fn, 16);
+      schedule(() => {
+        if (this._fadeFrame && this._ctx) this._draw();
+      });
+    }
+
     /** 搜索定位/正文链接 hover 的高亮（Presentation 瞬态；不进 VM）。 */
     setHighlight(nodeId) {
       this._highlightId = nodeId || null;
@@ -2468,6 +2523,8 @@
         }
       }
       if (applyCamera && ctx.restore) ctx.restore();
+      // 旧站画布作交叉淡出覆盖层：父站已经在其下方画好，视觉上像背景化退场。
+      this._drawFadeFrame(ctx);
       this.lastRender = {
         nodes: calls.nodes,
         edges: calls.edges,
