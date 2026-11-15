@@ -1,4 +1,4 @@
-# Memoria 待办清单（整理版）
+﻿# Memoria 待办清单（整理版）
 
 > 整理日期：2026-08-20（由原 `to-dolist.md` 与 `dicussion.md` 合并去重后按功能域归类）。
 > 维护规范：[conventions/ledger-maintenance.md](conventions/ledger-maintenance.md) —— K1 真开放 / K2 代码完成·验收未闭环 / K3 待评审 / K4 已收口；证据锚必填；规则 8：体积 ≤36 KB，已收口条目按批次出表入 §10。
@@ -345,3 +345,22 @@
 > **分级摘要**：必须做（发布前）= 未发布改动回归验证（targeted 已 16 passed，需全量 pytest + 真机/CDP 探针）+ 版本/notes/打包/门禁；建议修（可带）= C10（小）；**E37 已于 2026-11-12 收口（`e1294a11`，dev CDP 复测通过）**；**E35 同日收口（dev CDP 矩阵验证；代码修复 `a1810ce9` 已随 0.4.12 发布）**；**不阻塞** = C10、I07（待复现）、P08（待 Worker 端点，禁带半成品）；可延后 = I06（0.6）/ S06（0.7）/ I-35·I-36 剩余 / E35 / AG110 / §20 0.5 图谱。
 > **顺序**：M1 回归（targeted+全量）→ M2 真机探针 →（可选 S1/S2）→ 版本号/notes/打包 → preflight/发布。
 > 详情（分级表 / 阻塞判断 / 门禁与开发分离 / 需人裁决）→ [todo/21-plan-0413.md](todo/21-plan-0413.md)。
+
+***
+
+## 22. pre-0.5 规划：会话内划词追问 + 选区加到对话 + 缓存/记忆层（2026-11-15，待排期）
+
+> 📅 2026-11-15｜**状态：待排期 / 依赖 0.5 图谱-agent 设计收口**｜人明确「这个得进 todo，得开专门的团队研讨」；**先不实现**。
+> **范围**：① agent 会话内划词「追问」（旁路，不干扰主会话）；② 文本编辑器内拖拽选区「加到对话」（现有行+列 token 基础）；③ 缓存策略（复用父会话前缀 + `prefix_digest`，compaction 后允许 miss）；④ 记忆层分阶段（session DAG/父指针/内容寻址摘要 → RAG 记忆后置，RAG 结果只能在缓存前缀之后）。
+> **可移植参考**（MIT；只移植概念/逻辑，不搬 client.js；Memoria 不是 DSH 插件宿主）：**首选 [dsh-treechat](https://github.com/OOOHS/dsh-treechat)**（真实分支 `session/fork` + 多级树 + 提升主会话 + 树图；其 `treechat/graph.json` 父子 session 模型可映射我们的 `session/branch` 父指针）；另 [dsh-ask-from-text](https://github.com/gbn0219/dsh-ask-from-text)（浮窗分支交互）、[dsh-selection-toolbar](https://github.com/flyhye/dsh-selection-toolbar)（引用芯片+侧边讨论分叉）、[dsh-question-tree](https://github.com/YearnCy/dsh-question-tree)（**不分支**，仅问题树索引/图视图，作反例/轻量方案）。
+> **依赖事实（2026-11-15 核对）**：0.5 图谱 B1–B6（task-348..353）**已全部 completed**；**task-203（GUE）仍 in_progress** ⇒ 依赖未满足。
+> **待人裁决**：侧分支默认 ephemeral 浮层 vs 持久 session；记忆层放 0.5 之前 vs 0.5 图谱/agent 设计收口之后。
+> 详情（现有代码证据 / 缓存与记忆约束 / 开放决策 / 研讨最小产出）→ [todo/22-selection-followup-memory.md](todo/22-selection-followup-memory.md)。**不改 §20 图谱计划**。
+***
+
+## 23. 加载蒙版白主题首屏 bug（2026-11-15，待修）
+
+> 📅 2026-11-15｜**状态：待修（仅登记，未改代码）**｜人报告原文：
+> “bug:加载蒙版，在是白色主题的时候，加载会一闪而过黑色然后变白色但是啥都不显示，然后最小化再点开才正常显示白色样式加载蒙版”
+> **现象**：白色主题下启动加载，先闪一下黑色，再变白色但什么都不显示；最小化再点开后才正常显示白色样式的加载蒙版。
+> **范围**：UI 启动/加载蒙版；当前未复现、未定位，不阻塞图谱工作。
