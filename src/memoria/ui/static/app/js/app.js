@@ -2060,7 +2060,7 @@ async function call(fn, ...args) {
     }
     const childGroups = multilevelChildGroups(current.presentation, groupId)
       .map((cg) => ({ ...cg, member_ids: (cg.member_ids || []).filter((id) => members.has(String(id))) }))
-      .filter((cg) => cg.member_ids.length);
+      .filter((cg) => cg.member_ids.length || cg.container || cg.empty_container);
     const childPresentation = { ...current.presentation, groups: childGroups };
     // rev47：子站保留与本站成员/子簇相关的 presentation 连线（如 node-001→子簇 L0_1_C1）；
     // 父站 L0_1 组身份映射为子站 hub 节点（node-001），其余父站连线不带入。
@@ -2224,20 +2224,25 @@ async function call(fn, ...args) {
     const byId = new Map((current.vm?.nodes || []).map((n) => [String(n.id), n]));
     if (!byId.has(targetId)) return false;
     const neighborIds = new Set();
+    const outgoingIds = [];
     const edges = [];
     for (const e of current.vm?.edges || []) {
       if (String(e.type) !== "extend") continue;
       const ends = multilevelEdgeEnds(e);
       if (!ends) continue;
-      if (String(ends.source) === targetId) neighborIds.add(String(ends.target));
-      else if (String(ends.target) === targetId) neighborIds.add(String(ends.source));
-      else continue;
+      if (String(ends.source) === targetId) {
+        neighborIds.add(String(ends.target));
+        outgoingIds.push(String(ends.target));
+      } else if (String(ends.target) === targetId) {
+        neighborIds.add(String(ends.source));
+      } else continue;
       edges.push(e);
     }
-    const fgIds = [targetId, ...neighborIds].filter((id) => byId.has(id));
+    let fgIds = [targetId, ...neighborIds].filter((id) => byId.has(id));
     const presentationLinks = [];
     const presentationGroups = [];
     const isAssociationLeaf = edges.length > 0 && neighborIds.size > 0;
+    let bridgeId = null;
     if (isAssociationLeaf) {
       // 人 2026-11-15：联想 leaf 不只是一对节点；把当前站的直连 KP /
       // 簇节点（presentation-only demo links）和一跳邻居也带进来。
@@ -2245,6 +2250,13 @@ async function call(fn, ...args) {
         .map((gr) => [String(gr.group_id || ""), gr]));
       const curLinks = current.presentation?.links || [];
       const seenLinks = new Set();
+      const allowed = new Set([targetId]);
+      bridgeId = [...neighborIds].find((id) => String(id) === String(current.focusNodeId))
+        || outgoingIds.find((id) => byId.has(id))
+        || [...neighborIds][0] || null;
+      if (bridgeId) allowed.add(String(bridgeId));
+      // 旧站的其它 extend 邻居不进入本 leaf，避免把上一站再带回来。
+      fgIds = fgIds.filter((id) => allowed.has(String(id)));
       const addOther = (rawId) => {
         const other = String(rawId || "");
         if (!other) return null;
@@ -2260,7 +2272,10 @@ async function call(fn, ...args) {
           }
           return null;
         }
-        if (byId.has(other) && !fgIds.includes(other)) fgIds.push(other);
+        if (byId.has(other) && !fgIds.includes(other)) {
+          fgIds.push(other);
+          allowed.add(other);
+        }
         return other;
       };
       const addLink = (ln) => {
@@ -2270,19 +2285,19 @@ async function call(fn, ...args) {
         presentationLinks.push(ln);
       };
       // ① 直连 target 的 presentation link（KP 或簇节点）
+      const directIds = new Set();
       for (const ln of curLinks) {
         const s = String(ln.source || ""), t = String(ln.target || "");
         if (s !== targetId && t !== targetId) continue;
-        addOther(s === targetId ? t : s);
+        const other = addOther(s === targetId ? t : s);
+        if (other) directIds.add(other);
         addLink(ln);
       }
-      // ② 一跳：从直连 KP 再沿 presentation link 带一跳；桥节点不参与扩展。
-      const bridgeId = String(current.focusNodeId || "");
-      const directIds = fgIds.filter((id) => id !== targetId && id !== bridgeId);
+      // ② 一跳：从直连的新 KP 再沿 presentation link 带一跳；桥/旧邻居不参与扩展。
       for (const ln of curLinks) {
         const s = String(ln.source || ""), t = String(ln.target || "");
-        if (!directIds.includes(s) && !directIds.includes(t)) continue;
-        addOther(directIds.includes(s) ? t : s);
+        if (!directIds.has(s) && !directIds.has(t)) continue;
+        addOther(directIds.has(s) ? t : s);
         addLink(ln);
       }
     }
@@ -2317,8 +2332,7 @@ async function call(fn, ...args) {
     let backgroundLayers = [];
     let backgroundGhost = current.backgroundGhost || null;
     if (isAssociationLeaf) {
-      returnViaBridge = [...neighborIds].find((id) => String(id) === String(current.focusNodeId))
-        || [...neighborIds][0] || null;
+      returnViaBridge = bridgeId;
       backgroundGhost = null; // 不保留上一站 L0_1 ghost
     } else {
       const layer0Nodes = (mounted.renderer.getVisibleNodes ? mounted.renderer.getVisibleNodes() : [])
