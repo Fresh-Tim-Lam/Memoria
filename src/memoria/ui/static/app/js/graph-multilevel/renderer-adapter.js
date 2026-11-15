@@ -2028,8 +2028,8 @@
       const selectedGroup = this._selectedGroupId === group.group_id;
       const radius = node.radius;
       if (dim && "globalAlpha" in ctx) ctx.globalAlpha = 0.22;
-      // hover 簇节点：空心六边形（深色内填充 + 亮外环），与 KP 的空心语义一致。
-      if (hovered) {
+      // hover / 选中簇节点：统一的白色实线空心六边形（不再有蓝色虚线选中态）。
+      if (hovered || selectedGroup) {
         drawHexagon(ctx, node.x, node.y, radius);
         ctx.fillStyle = "rgba(10,13,19,0.92)";
         if (ctx.fill) ctx.fill();
@@ -2037,21 +2037,8 @@
         ctx.lineWidth = 2.2;
         if (ctx.stroke) ctx.stroke();
         drawHexagon(ctx, node.x, node.y, radius + 3);
-        ctx.strokeStyle = "rgba(88,166,255,0.85)";
-        ctx.lineWidth = 1.2;
-        if (ctx.stroke) ctx.stroke();
-      } else if (selectedGroup) {
-        drawHexagon(ctx, node.x, node.y, radius);
-        ctx.fillStyle = "rgba(88,166,255,0.16)";
-        if (ctx.fill) ctx.fill();
-        ctx.strokeStyle = "#58a6ff";
-        ctx.lineWidth = 2.2;
-        if (ctx.setLineDash) ctx.setLineDash([4, 2]);
-        if (ctx.stroke) ctx.stroke();
-        if (ctx.setLineDash) ctx.setLineDash([]);
-        drawHexagon(ctx, node.x, node.y, radius + 3);
-        ctx.strokeStyle = "rgba(88,166,255,0.35)";
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = "rgba(240,246,252,0.38)";
+        ctx.lineWidth = 1.1;
         if (ctx.stroke) ctx.stroke();
       } else {
         ctx.save?.();
@@ -2073,7 +2060,8 @@
       }
       // task-391 rev26：空容器（L0_2..L0_4）没有成员，不画 “0” 成员数徽标（名字已统一 L0_x）。
       if (!group.empty_container) {
-        drawGroupBadge(ctx, node.x + radius * 0.7, node.y - radius * 0.7, group.member_ids.length, selectedGroup ? "#58a6ff" : "#0d1117");
+        drawGroupBadge(ctx, node.x + radius * 0.7, node.y - radius * 0.7, group.member_ids.length,
+          (hovered || selectedGroup) ? "#f0f6fc" : "#0d1117");
       }
       if (view.groupHit) view.groupHit.push({ kind: "circle", x: node.x, y: node.y, r: radius + 4, group, selected: selectedGroup });
       if (ctx.fillText) {
