@@ -2454,7 +2454,8 @@ async function call(fn, ...args) {
       snapshot: null,
       focusNodeId: targetId,
       originNodeId: targetId,
-      hollowNodeId: targetId,
+      // 关联型导航：空心给“上一站中关联他的节点”（bridge），不是当前 target。
+      hollowNodeId: isAssociationLeaf ? returnViaBridge : targetId,
       returnSeed,
       // 返回入口：普通子图仍是 ghost A；联想 leaf 由关联桥节点直接承担返回。
       backgroundGhost,
@@ -22992,3 +22993,4 @@ async function call(fn, ...args) {
     suppressRestoreTransitions();
   });
 })();
+
