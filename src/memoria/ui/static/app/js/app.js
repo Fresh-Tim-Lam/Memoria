@@ -2064,7 +2064,8 @@ async function call(fn, ...args) {
     // 2026-11-15：snapshot 必须最后恢复。背景层/幽灵会在 set 时启动力模拟，
     // 若先 restore 再挂背景，返回上一站会重新布局（画面闪、L0_x 位置变化）。
     if (entry.snapshot && !opts.fromBack) mounted.renderer.restoreViewState(entry.snapshot);
-    mounted.renderer.setHollowNode?.(entry.hollowNodeId || null);
+    // 返回后不保留上一站的导航空心；空心只表示“刚刚导航到达这里”。
+    mounted.renderer.setHollowNode?.(opts.fromBack ? null : (entry.hollowNodeId || null));
     renderMultilevelDrillbar();
     return true;
   }

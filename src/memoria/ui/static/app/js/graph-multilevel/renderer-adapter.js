@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Memoria 多层次图谱 B4 —— I-07 `RendererAdapter`（S3 渲染接口；**仅 2D 实现**）。
  *
  * 冻结依据：
@@ -2125,7 +2125,7 @@
       const dim = !!hoverNeighbors && !hovered && !hoverNeighbor;
       const selectedGroup = this._selectedGroupId === group.group_id;
       const navHollow = this._hollowNodeId != null && String(this._hollowNodeId) === nodeId;
-      const hollow = hovered || ((selectedGroup || navHollow) && !dim);
+      const hollow = hovered || (navHollow && !dim);
       if (dim && "globalAlpha" in ctx) ctx.globalAlpha = 0.48;
       if (hollow) {
         drawHexagon(ctx, node.x, node.y, radius);
@@ -2222,7 +2222,7 @@
       const hoverActive = !!this._hoverId;
       // 2026-11-15（人）：全类型节点只有三种样式 —— 正常亮 / hover 时非高亮变暗 / 空心。
       // 空心 = 鼠标悬停，或点击自己产生导航进入下一站；背景化只是在正常亮上叠参数。
-      const navHollow = selected || (this._hollowNodeId != null && String(this._hollowNodeId) === String(data.id));
+      const navHollow = this._hollowNodeId != null && String(this._hollowNodeId) === String(data.id);
       const dim = hoverActive ? (!hovered && !hoverNeighbor) : false;
       const hollow = hovered || (navHollow && !dim);
       const r = visualRadius(data, this._degreeInfo, hovered, highlighted);
