@@ -2325,23 +2325,21 @@
       if (!links.length || !ctx.beginPath) return 0;
       let drawn = 0;
       ctx.save?.();
+      ctx.strokeStyle = "rgba(139,148,158,0.55)";
+      ctx.lineWidth = 1.2;
+      if (ctx.setLineDash) ctx.setLineDash([4, 4]);
       for (const link of links) {
         if (!link) continue;
         const source = this._scene.get(String(link.source || link.source_id || ""));
         const target = this._scene.get(String(link.target || link.target_id || ""));
         if (!source || !target) continue;
-        const kind = String(link.kind || "structure");
-        const type = kind === "structure" ? "structural" : kind;
-        ctx.strokeStyle = EDGE_COLORS[type] || EDGE_COLORS.structural;
-        ctx.lineWidth = 1.2;
-        if (ctx.setLineDash) ctx.setLineDash(EDGE_DASH[type] || []);
         ctx.beginPath();
         ctx.moveTo(source.x, source.y);
         ctx.lineTo(target.x, target.y);
         ctx.stroke();
-        if (ctx.setLineDash) ctx.setLineDash([]);
         drawn += 1;
       }
+      if (ctx.setLineDash) ctx.setLineDash([]);
       ctx.restore?.();
       return drawn;
     }

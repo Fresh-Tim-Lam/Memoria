@@ -1,4 +1,4 @@
-/**
+﻿/**
  * L0_1 æŠ˜å å®¹å™¨ â†’ è¿›å…¥å­å›¾ â†’ backgroundGhost å›žå½’ï¼ˆtask-391 rev12ï¼‰ã€‚
  *
  * 真实应用页面 + 真实 Edge，CDP Input 受信任拖拽：
@@ -162,8 +162,8 @@ try {
         const edgeListBefore = r._edgeList.length;
         r._draw();
         ctx.beginPath = o.beginPath; ctx.moveTo = o.moveTo; ctx.lineTo = o.lineTo; ctx.setLineDash = o.setLineDash; ctx.stroke = o.stroke;
-        // presentation links：虚线 + 1.2px；颜色随 kind 变化，不再固定灰色。
-        links = strokes.filter((s) => s.to && s.dash.length === 2 && Math.abs(s.w - 1.2) < 0.01);
+        links = strokes.filter((s) => s.to && s.dash.length === 2 && s.dash[0] === 4 && s.dash[1] === 4
+          && s.style === 'rgba(139,148,158,0.55)' && Math.abs(s.w - 1.2) < 0.01);
         linkStats = { edgesBefore, edgesAfter: r.lastRender ? r.lastRender.edges : null, edgeListBefore, edgeListAfter: r._edgeList.length };
       }
       const g = window.MemoriaApp.state.graphMultilevel || {};
@@ -177,8 +177,7 @@ try {
         hasKp002: !!kp,
         kp002: kp ? { x: kp.x, y: kp.y } : null,
         kpLabels: ['node-003', 'node-004', 'node-005'].reduce((o, id) => { const n = r.getNode(id); if (n) o[id] = n.label; return o; }, {}),
-        linkCount: Number(r._presentationLinkDraws) || 0,
-        presentationDraws: Number(r._presentationLinkDraws) || 0,
+        linkCount: links.length,
         linkEndpoints: links.map((l) => ({ from: l.from, to: l.to })),
         noEdgeStats: linkStats,
         presentationGroups: (pres.groups || []).map((x) => ({ id: x.group_id, label: x.label, members: (x.member_ids || []).length, x: x.x, y: x.y, container: x.container, empty: x.empty_container })),
