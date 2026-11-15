@@ -1,4 +1,4 @@
-﻿# 背景栈视图设计（Background Stack）
+# 背景栈视图设计（Background Stack）
 
 > 状态：**待多人研讨**（人提出，2026-11-06）；0.5 HOLD；未实现、未发布。
 > 替代：点击子图节点后“硬切换视图 + 返回按钮”的交互（task-389）。
@@ -208,6 +208,11 @@ force   = 1.0 / (1 + 0.75 * level)
 - 2026-11-15 UI 简化：
   - 人：「这个不要了，大道至简」——移除多层次工具栏的维度选择器（Association A / Hierarchy H），只保留「Expand all」。
   - `ensureMultilevelChrome` 不再渲染 `.graph-multilevel-dimension`，`syncMultilevelChrome` 不再同步其值；`SELECT_DIMENSION` 的底层导航能力保留但不再有该 UI 入口。
+- 2026-11-15 新联想节点位置修正：
+  - 人先要求“单独的关联关系联想节点”，放在 root 并连 `node-001` 被判定“位置不对”；随后在人选中 `node-006 第六个知识点` 时要求“给这个连一个联想节点，关联关系”。
+  - 最终：`node-011 新联想知识点` 只通过一条 `extend` 关联边连到 `node-006`，并加入 `demo:L0_1` 组；进入 `L0_1` 子站可见，不再出现在 root。
+  - 为了让 demo 组内被 root 预算 suppressed 的新成员可见：`_mlvm_demo_groups` 不再按 root `shown_ids` 过滤 demo 容器成员；`enterMultilevelGroup` 对子站成员强制 `presence=shown`。这是 demo 容器语义，不影响普通 S4 admission 规则。
+  - `node-012..015`/`L0_NEW` 的上一版“全新建 leaf”数据已撤回，不保留在沙盒里。
 
 
 

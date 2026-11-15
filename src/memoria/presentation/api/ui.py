@@ -3258,7 +3258,9 @@ def _mlvm_groups(vm, files: dict[str, str], kb_path: str = "") -> list[dict]:
                 raw = {}
             groups = []
             for item in (raw.get("groups") or []):
-                members = [str(x) for x in (item.get("member_ids") or []) if str(x) in set(shown_ids)]
+                # 2026-11-15：demo 容器成员不要按根站 shown 过滤；否则进入组后
+                # 被根站预算 suppressed 的新建成员会整体消失。
+                members = [str(x) for x in (item.get("member_ids") or []) if str(x).strip()]
 
                 def _num_or_none(key):
                     val = item.get(key)

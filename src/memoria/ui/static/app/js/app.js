@@ -2044,7 +2044,9 @@ async function call(fn, ...args) {
     const group = groups.find((x) => String(x.group_id) === String(groupId));
     if (!group) return false;
     const members = multilevelGroupMembers(current.presentation, groupId);
-    const nodes = (current.vm?.nodes || []).filter((n) => members.has(String(n.id)));
+    const nodes = (current.vm?.nodes || [])
+      .filter((n) => members.has(String(n.id)))
+      .map((n) => ({ ...n, presence: "shown" }));
     if (!nodes.length) return false;
     const edges = [];
     const crossEdges = [];
