@@ -235,3 +235,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - `extend`/association 边在任何情况下都不调暗；reference/structure 边仍按 focus/selection 变暗。
   - 上一站桥接节点是设计的一部分，必须保留：association leaf 的 bridge 优先取 incoming extend 邻居（如 `node-006`），不是本节点 outgoing 的新节点。
   - leaf 仍保留本节点 outgoing 直连（`node-012/013` + `L_ASSOC`），所以最终 VM = target + 上一站桥 + 本子图直连内容。
+- 2026-11-15 通用规则：关联边连接的节点点击必进自己的子图：
+  - 人：只要是 association/extend 边连接的节点，点击就应进入它的子图；哪怕子图什么都没有，只有它自己。必须是代码封装规则，不能靠 demo 的 `subgraph_nodes` 名单。
+  - 实现：`multilevelHasAssociationEdge(nodeId, entry)` 扫描当前/根 payload 的 extend 边；`nodeClick` 在 legacy `subgraph_nodes` 之外，对所有 association 连接节点调用 `enterMultilevelNode`。
+  - 空子图仍按既有设计保留上一站 bridge：target + bridge；bridge 点击返回 + 打开知识点窗口。
+  - dev CDP：leaf 中点击 `node-012` → stack 增加 `联想子图知识点 A`，VM=`node-012/node-011`，bridge=`node-011`；点击 bridge 返回 `新联想知识点`。
