@@ -187,11 +187,20 @@ force   = 1.0 / (1 + 0.75 * level)
   - 进入由 `extend`/association 边到达的节点子图谱时标记 `isAssociationLeaf`；
   - `backgroundLayers = []`、`backgroundGhost = null`（不再带上一站 `L0_1` ghost）；
   - 从 `extend` 邻居中选当前站 focus 节点作为 `returnViaBridge`（如 `node-001 示例知识点`）。
-- `app.js` 的 `nodeClick`：先判 `returnViaBridge`，命中则 `backMultilevelView()` 并 return，不打开文件预览；普通节点仍走原预览/句柄。
+- `app.js` 的 `nodeClick`：先判 `returnViaBridge`，命中则 `backMultilevelView()` **并打开该桥节点的知识点窗口**（人 2026-11-15 补充：点击桥节点不仅可以返回，还可以显示知识点窗口），然后 return，不再走普通节点预览分支。
+- 普通节点仍走原预览/句柄。
 - dev CDP 验证（`demo-kb-l0x`）：
   - 进入 `联想知识点` 后 stack=3，`returnViaBridge=node-001`，`backgroundGhost=null`，`backgroundLayers=0`，renderer `_bgLayers=0`；
-  - 点击 `node-001` 返回 `L0_1`（stack=2），不打开文件预览。
+  - 点击 `node-001` 返回 `L0_1`（stack=2），并打开该桥节点的知识点窗口。
 - `tests/graph/ui/test_l0_1_ghost_enter.py` 已更新为新口径（`nodeSubgraphNoBackground` + 桥节点返回），**1 passed**。
+- 2026-11-15 追加：
+  - 桥节点点击后 **先返回上一站，再打开该桥节点的知识点窗口**（人要求）。
+  - 联想 leaf 除了关联桥节点，还支持从当前站 `presentation.links` 带入**直连 KP / 簇节点**，并从直连 KP 再带**一跳**；`presentation.groups` 中对应簇组会进入 VM 以便渲染簇节点。
+  - 可视化沙盒：`artifacts/demo-kb/l0x-assoc-live`（fixture 的副本，不污染测试 fixture）：
+    - `node-010` 直连 `node-006`、`node-007`、新簇 `demo:L0_1_C2`；
+    - 一跳 `node-006 → node-005`、`node-007 → node-005`；
+    - 桥节点仍是 `node-001`。
+  - dev CDP 结果：leaf VM = `node-010/node-001/node-006/node-007/node-008/node-005`，presentation groups = `[demo:L0_1_C2]`，可见节点含簇 `group:demo:L0_1_C2`。
 
 
 

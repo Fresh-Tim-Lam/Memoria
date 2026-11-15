@@ -2244,12 +2244,63 @@ async function call(fn, ...args) {
       edges.push(e);
     }
     const fgIds = [targetId, ...neighborIds].filter((id) => byId.has(id));
+    const presentationLinks = [];
+    const presentationGroups = [];
+    const isAssociationLeaf = edges.length > 0 && neighborIds.size > 0;
+    if (isAssociationLeaf) {
+      // 人 2026-11-15：联想 leaf 不只是一对节点；把当前站的直连 KP /
+      // 簇节点（presentation-only demo links）和一跳邻居也带进来。
+      const curGroups = new Map((current.presentation?.groups || [])
+        .map((gr) => [String(gr.group_id || ""), gr]));
+      const curLinks = current.presentation?.links || [];
+      const seenLinks = new Set();
+      const addOther = (rawId) => {
+        const other = String(rawId || "");
+        if (!other) return null;
+        if (other.startsWith("group:")) {
+          const gr = curGroups.get(other.slice("group:".length));
+          if (gr && !presentationGroups.some((x) => String(x.group_id) === String(gr.group_id))) {
+            presentationGroups.push(gr);
+            // 簇节点需要其成员进入 VM，渲染器才会把成员折叠成组节点。
+            for (const mid of (gr.member_ids || [])) {
+              const id = String(mid);
+              if (byId.has(id) && !fgIds.includes(id)) fgIds.push(id);
+            }
+          }
+          return null;
+        }
+        if (byId.has(other) && !fgIds.includes(other)) fgIds.push(other);
+        return other;
+      };
+      const addLink = (ln) => {
+        const key = `${ln.source}|${ln.target}|${ln.kind || ""}`;
+        if (seenLinks.has(key)) return;
+        seenLinks.add(key);
+        presentationLinks.push(ln);
+      };
+      // ① 直连 target 的 presentation link（KP 或簇节点）
+      for (const ln of curLinks) {
+        const s = String(ln.source || ""), t = String(ln.target || "");
+        if (s !== targetId && t !== targetId) continue;
+        addOther(s === targetId ? t : s);
+        addLink(ln);
+      }
+      // ② 一跳：从直连 KP 再沿 presentation link 带一跳；桥节点不参与扩展。
+      const bridgeId = String(current.focusNodeId || "");
+      const directIds = fgIds.filter((id) => id !== targetId && id !== bridgeId);
+      for (const ln of curLinks) {
+        const s = String(ln.source || ""), t = String(ln.target || "");
+        if (!directIds.includes(s) && !directIds.includes(t)) continue;
+        addOther(directIds.includes(s) ? t : s);
+        addLink(ln);
+      }
+    }
     const nodes = fgIds.map((id) => byId.get(id));
     const visibleEdges = edges.filter((e) => {
       const ends = multilevelEdgeEnds(e);
       return ends && fgIds.includes(String(ends.source)) && fgIds.includes(String(ends.target));
     });
-    if (!nodes.length || !visibleEdges.length) return false;
+    if (!nodes.length || (!visibleEdges.length && !presentationLinks.length)) return false;
     const curNames = current.presentation?.names || {};
     const names = {};
     const degrees = {};
@@ -2261,13 +2312,12 @@ async function call(fn, ...args) {
     const curFiles = current.presentation?.files || {};
     for (const id of fgIds) if (curFiles[id]) files[id] = String(curFiles[id]);
     const presentation = {
-      degrees, files, names, groups: [], links: [],
+      degrees, files, names, groups: presentationGroups, links: presentationLinks,
       subgraph_nodes: (current.presentation?.subgraph_nodes || []).slice(),
     };
     // 2026-11-15（人）：点击“联想/联系型知识点”进入的是它自身的 leaf 图谱。
     // 它和上一站知识图谱没有层级关系：只保留关联桥节点（用于返回），
     // 不把上一站整张图/ L0_1 ghost 带进来。
-    const isAssociationLeaf = edges.length > 0 && neighborIds.size > 0;
     let returnViaBridge = null;
     let backgroundLayers = [];
     let backgroundGhost = current.backgroundGhost || null;
@@ -2800,6 +2850,8 @@ async function call(fn, ...args) {
         if (curEntry && curEntry.returnViaBridge
           && String(curEntry.returnViaBridge) === String(node_id)) {
           backMultilevelView();
+          // 人 2026-11-15：桥节点不仅返回上一站，还要弹出该知识点的窗口。
+          openGraphEditorJumpPreview(node_id);
           return;
         }
         openGraphEditorJumpPreview(node_id);
