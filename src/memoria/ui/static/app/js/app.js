@@ -1935,29 +1935,6 @@ async function call(fn, ...args) {
     return { source: parts[parts.length - 2], target: parts[parts.length - 1] };
   }
 
-  // 2026-11-15（人）：关联边连接的节点，点击后必须进入它自己的子图——
-  // 哪怕子图为空，只有它自己。判定封装在这里，不依赖某个 demo 的 subgraph_nodes 名单。
-  function multilevelHasAssociationEdge(nodeId, entry) {
-    const id = String(nodeId || "");
-    if (!id) return false;
-    const seen = new Set();
-    const pool = [
-      ...(entry?.vm?.edges || []),
-      ...(state.graphMultilevel?.payload?.vm?.edges || []),
-    ];
-    for (const e of pool) {
-      const eid = String(e?.id || "");
-      if (eid) {
-        if (seen.has(eid)) continue;
-        seen.add(eid);
-      }
-      if (String(e?.type) !== "extend") continue;
-      const ends = multilevelEdgeEnds(e);
-      if (ends && (String(ends.source) === id || String(ends.target) === id)) return true;
-    }
-    return false;
-  }
-
   function ensureMultilevelDrill() {
     const g = state.graphMultilevel;
     if (!g) return null;
@@ -2979,11 +2956,10 @@ async function call(fn, ...args) {
           return;
         }
         openGraphEditorJumpPreview(node_id);
-        // 通用入口：带 `subgraph_nodes` 标记，或任意被 association/extend 边连接的节点，
-        // 单击都进入它自己的节点子图谱；子图为空时至少显示它自己。
+        // 节点导航能力必须由 presentation.subgraph_nodes 显式声明；
+        // 不能只看“有 extend 边”就导航，否则桥节点/普通 hub 点击会无限叠层。
         const subgraphIds = (multilevelPresentation().subgraph_nodes || []).map(String);
-        const wantsSubgraph = subgraphIds.includes(String(node_id))
-          || multilevelHasAssociationEdge(node_id, curEntry);
+        const wantsSubgraph = subgraphIds.includes(String(node_id));
         if (wantsSubgraph) {
           if (drill && drill.stack.length >= 1) {
             window.setTimeout(() => enterMultilevelNode(node_id), 140);
