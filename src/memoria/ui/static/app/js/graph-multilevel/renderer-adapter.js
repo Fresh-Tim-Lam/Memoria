@@ -2065,6 +2065,25 @@
       this._paintGalaxyNode(ctx, node, view);
     }
 
+    /** 2026-11-15：hover 时“直连节点/簇节点保持亮，其他变暗”。 */
+    _hoverNeighbors() {
+      const out = new Set();
+      const id = this._hoverId;
+      if (!id) return out;
+      for (const edge of this._edgeList || []) {
+        const ends = edgeEndpoints(edge.id);
+        if (!ends) continue;
+        if (ends.source === id) out.add(ends.target);
+        else if (ends.target === id) out.add(ends.source);
+      }
+      for (const ln of (this._presentation && this._presentation.links) || []) {
+        const s = String(ln.source || ""), t = String(ln.target || "");
+        if (s === id && t) out.add(t);
+        else if (t === id && s) out.add(s);
+      }
+      return out;
+    }
+
     /** KP / VM cluster：沿用旧 galaxy 星点与选中环（同一绘制实现，按 data.kind 区分外观）。 */
     _paintGalaxyNode(ctx, node, view) {
       const calls = view.calls || { nodes: 0, labels: 0, text: 0 };
@@ -2079,13 +2098,16 @@
       const selectionActive = !!(this._selectedId || this._selectedGroupId);
       const inSelection = selectionActive && (selected || this._selectedNeighbors.has(data.id));
       const focusId = this._hoverId || this._highlightId || null;
-      const dim = selectionActive ? !inSelection : (!!focusId && !hovered && !highlighted);
+      const hoverNeighbor = !!(this._hoverId && this._hoverNeighbors().has(data.id));
+      const dim = selectionActive
+        ? !inSelection
+        : (!!focusId && !hovered && !highlighted && !hoverNeighbor);
       const r = visualRadius(data, this._degreeInfo, hovered, highlighted);
       const degree = data.kind === "kp" ? this._degreeInfo?.map.get(data.id) : null;
       const ratio = degreeMax && Number.isFinite(degree) ? Math.max(0, Math.min(1, degree / degreeMax)) : null;
       let fill;
       if (selected) fill = VISUAL.nodeHover;
-      else if (hovered) fill = VISUAL.nodeHover;
+      else if (hovered) fill = "rgba(10,13,19,0.92)"; // 空心样式：内部压暗，外环高亮
       else if (highlighted) fill = VISUAL.nodeTarget;
       else if (dim) fill = VISUAL.nodeDim;
       else if (data.range_ok === false) fill = VISUAL.nodeInvalid;
@@ -2326,11 +2348,12 @@
         const groupIncident = !!selectedGroupId
           && this._selectedNeighbors.has(ends.source) && this._selectedNeighbors.has(ends.target);
         const incident = !!focusId && (ends.source === focusId || ends.target === focusId);
-        // 2026-11-15：association/extend 边是“联想关系”的主视觉，不随 focus 变暗；
-        // 否则新建联想节点看起来像“没有连边”。
-        const dim = selectionActive
-          ? !(selectionIncident || groupIncident)
-          : (edge.type === "extend" ? false : !!focusId && !incident);
+        // 2026-11-15：association/extend 边是“联想关系”的主视觉，任何情况下不透明化。
+        const dim = edge.type === "extend"
+          ? false
+          : (selectionActive
+            ? !(selectionIncident || groupIncident)
+            : !!focusId && !incident);
         const alpha = dim ? VISUAL.edgeAlphaDim
           : (edge.type === "extend" ? 0.95
             : (focusId || selectionActive ? VISUAL.edgeAlphaActive : VISUAL.edgeAlpha));
@@ -2396,6 +2419,7 @@
         this._labelLayout = layout;
       }
       const textCtx = ctx;
+      const hoverNeighborLabels = this._hoverId ? this._hoverNeighbors() : null;
       if (ctx.font && ctx.fillText) {
         ctx.font = VISUAL.labelFont;
         ctx.textAlign = "center";
@@ -2404,6 +2428,8 @@
           const node = this._nodeById.get(it.id);
           const hovered = it.id === this._hoverId;
           const highlighted = it.id === this._highlightId;
+          const labelDim = !!hoverNeighborLabels && !hovered && !hoverNeighborLabels.has(it.id);
+          if (labelDim && "globalAlpha" in ctx) ctx.globalAlpha = 0.3;
           const box = labelLayout?.boxes?.get(it.id);
           const tx = box ? box.cx : it.x;
           const ty = box ? box.y + 1 : it.y;
@@ -2415,6 +2441,7 @@
           else if (node && node.range_ok === false) ctx.fillStyle = VISUAL.labelInvalid;
           else ctx.fillStyle = VISUAL.label;
           ctx.fillText(it.text, tx, ty);
+          if (labelDim && "globalAlpha" in ctx) ctx.globalAlpha = 1;
           calls.labels += 1;
         }
       }

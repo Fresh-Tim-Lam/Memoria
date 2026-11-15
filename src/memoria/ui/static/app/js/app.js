@@ -2232,6 +2232,7 @@ async function call(fn, ...args) {
     if (!byId.has(targetId)) return false;
     const neighborIds = new Set();
     const outgoingIds = [];
+    const incomingIds = [];
     const edges = [];
     const seenEdgeIds = new Set();
     const edgePool = [
@@ -2252,6 +2253,7 @@ async function call(fn, ...args) {
         outgoingIds.push(String(ends.target));
       } else if (String(ends.target) === targetId) {
         neighborIds.add(String(ends.source));
+        incomingIds.push(String(ends.source));
       } else continue;
       edges.push(e);
     }
@@ -2282,11 +2284,21 @@ async function call(fn, ...args) {
       }
       const seenLinks = new Set();
       const allowed = new Set([targetId]);
-      bridgeId = [...neighborIds].find((id) => String(id) === String(current.focusNodeId))
+      // 人 2026-11-15：必须保留“上一站桥接他的节点”，所以优先取 incoming extend 邻居；
+      // 不能为了全新建节点把上一站桥删掉。
+      bridgeId = incomingIds.find((id) => byId.has(id))
+        || [...neighborIds].find((id) => String(id) === String(current.focusNodeId))
         || outgoingIds.find((id) => byId.has(id))
         || [...neighborIds][0] || null;
       if (bridgeId) allowed.add(String(bridgeId));
-      // 旧站的其它 extend 邻居不进入本 leaf，避免把上一站再带回来。
+      // 本节点自己指向的 extend 邻居属于本子图，保留为直连节点。
+      for (const id of outgoingIds) {
+        if (id !== bridgeId && byId.has(id)) {
+          allowed.add(String(id));
+          if (!fgIds.includes(id)) fgIds.push(id);
+        }
+      }
+      // 旧站的其它 extend 邻居不进入本 leaf。
       fgIds = fgIds.filter((id) => allowed.has(String(id)));
       const addOther = (rawId) => {
         const other = String(rawId || "");
