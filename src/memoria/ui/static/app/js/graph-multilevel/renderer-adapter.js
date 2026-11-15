@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Memoria 多层次图谱 B4 —— I-07 `RendererAdapter`（S3 渲染接口；**仅 2D 实现**）。
  *
  * 冻结依据：
@@ -2084,16 +2084,22 @@
         if (ctx.setLineDash) ctx.setLineDash([]);
         ctx.restore?.();
       }
+      // 入口幽灵 A：它也是“被点击导航的节点”，只允许空心样式（不能再用虚线框，
+      // 否则会被误读成第四种簇节点样式）。
+      const ghostId = String(node.id || "");
+      const ghostDim = !!this._hoverId && !this._hoverNeighbors().has(ghostId);
       ctx.save?.();
-      if (ctx.globalAlpha !== undefined) ctx.globalAlpha = 0.75;
+      if (ctx.globalAlpha !== undefined) ctx.globalAlpha = ghostDim ? 0.38 : 0.85;
       drawHexagon(ctx, node.x, node.y, node.radius);
-      ctx.fillStyle = "rgba(240,246,252,0.16)";
+      ctx.fillStyle = "rgba(10,13,19,0.92)";
       if (ctx.fill) ctx.fill();
-      ctx.strokeStyle = "rgba(240,246,252,0.85)";
-      ctx.lineWidth = 1.6;
-      if (ctx.setLineDash) ctx.setLineDash([4, 2]);
+      ctx.strokeStyle = "#f0f6fc";
+      ctx.lineWidth = 2.2;
       if (ctx.stroke) ctx.stroke();
-      if (ctx.setLineDash) ctx.setLineDash([]);
+      drawHexagon(ctx, node.x, node.y, node.radius + 3);
+      ctx.strokeStyle = "rgba(240,246,252,0.38)";
+      ctx.lineWidth = 1.1;
+      if (ctx.stroke) ctx.stroke();
       ctx.restore?.();
       if (ctx.fillText) {
         ctx.font = VISUAL.labelFont;
@@ -2120,7 +2126,7 @@
       const selectedGroup = this._selectedGroupId === group.group_id;
       const navHollow = this._hollowNodeId != null && String(this._hollowNodeId) === nodeId;
       const hollow = hovered || ((selectedGroup || navHollow) && !dim);
-      if (dim && "globalAlpha" in ctx) ctx.globalAlpha = 0.22;
+      if (dim && "globalAlpha" in ctx) ctx.globalAlpha = 0.48;
       if (hollow) {
         drawHexagon(ctx, node.x, node.y, radius);
         ctx.fillStyle = "rgba(10,13,19,0.92)";
@@ -2754,3 +2760,4 @@
   global.MemoriaGraphRendererAdapter = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);
+
