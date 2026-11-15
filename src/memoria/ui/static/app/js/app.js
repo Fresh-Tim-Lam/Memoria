@@ -2071,18 +2071,8 @@ async function call(fn, ...args) {
       .filter((n) => members.has(String(n.id)))
       .map((n) => ({ ...n, presence: "shown" }));
     // 2026-11-15（人）：簇节点也必须能进入自己的子图，哪怕簇里什么都没有。
-    // 空簇进入后用一个代表它自己的 cluster 占位节点，避免“点进去是空白”。
-    if (!nodes.length) {
-      nodes.push({
-        id: `empty-cluster:${String(groupId)}`,
-        kind: "cluster",
-        label: group.section || group.label || String(groupId),
-        member_count: 0,
-        role: "member",
-        presence: "shown",
-        root_exempt: false,
-      });
-    }
+    // 空簇不造伪节点：把簇自身作为唯一展示节点（group 自身进 childPresentation）。
+    const emptyGroup = nodes.length === 0;
     const edges = [];
     const crossEdges = [];
     for (const e of current.vm?.edges || []) {
@@ -2096,6 +2086,7 @@ async function call(fn, ...args) {
     const childGroups = multilevelChildGroups(current.presentation, groupId)
       .map((cg) => ({ ...cg, member_ids: (cg.member_ids || []).filter((id) => members.has(String(id))) }))
       .filter((cg) => cg.member_ids.length || cg.container || cg.empty_container);
+    if (emptyGroup) childGroups.push({ ...group, member_ids: [] });
     const childPresentation = { ...current.presentation, groups: childGroups };
     // rev47：子站保留与本站成员/子簇相关的 presentation 连线（如 node-001→子簇 L0_1_C1）；
     // 父站 L0_1 组身份映射为子站 hub 节点（node-001），其余父站连线不带入。
@@ -2192,11 +2183,10 @@ async function call(fn, ...args) {
       crumb: multilevelShortCrumb(title),
       path: [...current.path, title],
       snapshot: null,
-      backgroundGhost: ghost,
-      // task-391 rev29 C：上一站全视图背景化快照（presentation-only 背景层；返回时清除）
-      backgroundSnapshot,
-      // task-391 rev38：上一站 visible edges（数据边 + presentation links）
-      backgroundEdges,
+      // 空簇站：只渲染簇节点本身，不带上一站背景/幽灵。
+      backgroundGhost: emptyGroup ? null : ghost,
+      backgroundSnapshot: emptyGroup ? [] : backgroundSnapshot,
+      backgroundEdges: emptyGroup ? [] : backgroundEdges,
       groupId: String(groupId),
       crossEdges: crossEdges.length,
       focusNodeId: multilevelHighestDegreeNode(childVm, childPresentation),
