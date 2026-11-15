@@ -1,4 +1,4 @@
-# 背景栈视图设计（Background Stack）
+﻿# 背景栈视图设计（Background Stack）
 
 > 状态：**待多人研讨**（人提出，2026-11-06）；0.5 HOLD；未实现、未发布。
 > 替代：点击子图节点后“硬切换视图 + 返回按钮”的交互（task-389）。
@@ -204,7 +204,7 @@ force   = 1.0 / (1 + 0.75 * level)
 - 2026-11-15 第二个联想知识点（沙盒）：
   - 新建 `node-011` 第二个联想知识点、`node-012..015` 新建知识点 A–D，以及新簇 `demo:L0_NEW`；`node-011` 走 `extend` 到 `node-012`（新桥节点）。
   - 进入 `node-011` 的 leaf 后：VM = `node-011..015`，全部为新建节点；可见节点 = 新建 A–D + 簇 `L0_NEW`，**没有上一站旧节点**；桥节点 `node-012` 为新建节点，点击返回 + 打开知识点窗口。
-  - 根站默认预算只显示 10 个 KP，新建节点会被标 suppressed；demo 验证路径：先点「Expand all」再点 `第二个联想知识点`。
+  - 根站默认 hop=1 闭包只显示 focus 及其一跳邻居（本次恰好 10 个 KP），与 focus 无跳数关系的新建节点会被标 suppressed；这不是 10 节点预算上限（S8 上限是 200）。demo 验证路径：先点「Expand all」再点 `第二个联想知识点`，或把新联想节点接到当前 focus 的一跳内。
 - 2026-11-15 UI 简化：
   - 人：「这个不要了，大道至简」——移除多层次工具栏的维度选择器（Association A / Hierarchy H），只保留「Expand all」。
   - `ensureMultilevelChrome` 不再渲染 `.graph-multilevel-dimension`，`syncMultilevelChrome` 不再同步其值；`SELECT_DIMENSION` 的底层导航能力保留但不再有该 UI 入口。
