@@ -320,3 +320,9 @@ force   = 1.0 / (1 + 0.75 * level)
   - 判定：显式 `presentation.subgraph_nodes` **或** 当前图谱已显示的 `extend` 边且节点是**目标端**。源端/桥节点不导航，避免反复叠层。
   - 实现：`multilevelVisibleAssociationTarget(nodeId)` 读取 `renderer._edgeList`，用 `multilevelEdgeEnds()` 解析 `extend|source|target`，仅当 `target === nodeId` 且 `presence === shown` 时返回 true。
   - dev CDP：`新联想知识点` leaf 中点击 `node-012`（不在 subgraph_nodes，但边 `extend|node-011|node-012` 已显示）→ 进入 `联想子图知识点 A`。
+- 2026-11-15 导航能力最终收口（含无子图/重复点击）：
+  - 人：不用关联边；点击 node-002 后导航目标并不是它的知识子图；无知识子图的关联节点不能导航，更不能反复点进更深层。
+  - 定义：**有知识子图** = `presentation.subgraph_nodes` 显式声明；有关联边本身不构成子图。
+  - 实现：删除 displayed-extend-target 判据；只有 `subgraph_nodes` 且 `node_id !== curEntry.originNodeId` 才导航；同一节点重复点击只预览，不压栈。
+  - 沙箱清理：删除临时边 `extend|node-012|node-002`，重建 graph（12 边）；`node-012/node-013` 补入 sandbox `subgraph_nodes`，保留真实关联子图节点的导航。
+  - dev CDP：root 点 node-002 → stack 仍 LL；011 leaf → node-012 → 联想子图知识点 A；在 012 leaf 连点 node-012 三次 stack 不变。
