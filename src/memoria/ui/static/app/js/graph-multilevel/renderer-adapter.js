@@ -784,12 +784,19 @@
       const layers = this._bgLayers || [];
       if (!layers.length) return 0;
       let drawn = 0;
+      const resolve = (end, li) => {
+        if (end === "ghost:A") return this._scene.get("ghost:A");
+        // 先找背景层节点；找不到再回退前景节点，用于“背景↔前景”的跨层边。
+        return this._scene.get(this._backgroundNodeId(li, end)) || this._scene.get(String(end)) || null;
+      };
       for (let li = 0; li < layers.length; li += 1) for (const edge of layers[li].edges) {
-        const a = edge.source === "ghost:A" ? this._scene.get("ghost:A") : this._scene.get(this._backgroundNodeId(li, edge.source));
-        const b = edge.target === "ghost:A" ? this._scene.get("ghost:A") : this._scene.get(this._backgroundNodeId(li, edge.target));
+        const a = resolve(edge.source, li);
+        const b = resolve(edge.target, li);
         if (!a || !b) continue;
-        // 2026-11-15（人）：背景化节点的连线全部透明，不参与视觉。
-        const alpha = 0;
+        // 2026-11-15（人）：只有两端都在背景层的连线才无色透明；
+        // 背景↔前景的边保留颜色，不做透明化。
+        const bothBackground = a.layer === "background" && b.layer === "background";
+        const alpha = bothBackground ? 0 : 0.5;
         const type = String(edge.type || "reference");
         // 用 drawDirectedEdge 的 alpha 参数直接绘制（保留箭头/线型语义），不再改外层 globalAlpha
         drawDirectedEdge(
