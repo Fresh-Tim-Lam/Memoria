@@ -2038,8 +2038,7 @@ async function call(fn, ...args) {
     g.presentation = entry.presentation;
     mounted.setPresentation(entry.presentation);
     mounted.setFocusNode(entry.focusNodeId || null);
-    mounted.renderer.render(host, entry.vm);
-    if (entry.snapshot) mounted.renderer.restoreViewState(entry.snapshot);
+    mounted.renderer.render(host, entry.vm, { viewState: entry.snapshot || null });
     // task-391 rev29 C：先挂上一站背景快照（若有），再设入口幽灵；返回上一站时快照为空 ⇒ 清除。
     // rev50：节点子图谱支持多级背景层（L0_1 站 depth1 + 根站 depth2）；无 layers 时回退单层。
     if (entry.backgroundLayers && mounted.renderer.setBackgroundLayers) {
@@ -2051,6 +2050,9 @@ async function call(fn, ...args) {
     else mounted.renderer.clearBackgroundGhost?.();
     // task-391 rev29 B：全展开状态与容器表达保持一致（同一时刻只出现一个 L0_x）。
     mounted.renderer.setExpandAll?.(state.graphMultilevel?.nav?.getMode?.() === "full");
+    // 2026-11-15：snapshot 必须最后恢复。背景层/幽灵会在 set 时启动力模拟，
+    // 若先 restore 再挂背景，返回上一站会重新布局（画面闪、L0_x 位置变化）。
+    if (entry.snapshot) mounted.renderer.restoreViewState(entry.snapshot);
     renderMultilevelDrillbar();
     return true;
   }
@@ -2066,6 +2068,9 @@ async function call(fn, ...args) {
     const groups = Array.isArray(current.presentation?.groups) ? current.presentation.groups : [];
     const group = groups.find((x) => String(x.group_id) === String(groupId));
     if (!group) return false;
+    // 2026-11-15（人）：已在该簇自己的站内时，再点这个簇节点应返回上一站，
+    // 而不是把同一个空簇再压一层。
+    if (String(current.groupId || "") === String(groupId)) return backMultilevelView();
     const members = multilevelGroupMembers(current.presentation, groupId);
     const nodes = (current.vm?.nodes || [])
       .filter((n) => members.has(String(n.id)))

@@ -1239,7 +1239,7 @@
       });
     }
 
-    render(container, vm) {
+    render(container, vm, opts = {}) {
       if (this._disposed) fail("GRAPH_INTERNAL", "Renderer 已 dispose");
       if (container) this.container = container;
       if (!this.container) fail("GRAPH_INTERNAL", "缺少容器");
@@ -1274,8 +1274,12 @@
         });
       }
       this._bindPointer();
+      // 返回上一站时带 snapshot 渲染：恢复位置/相机后再画，避免先画新布局造成闪一下。
+      if (opts.viewState) {
+        this.restoreViewState(opts.viewState);
+      }
       this._draw();
-      if (this._animateForce) {
+      if (this._animateForce && !opts.viewState) {
         this._startForceAnimation({ focusId: this._focusNodeId, pinFocusCenter: true, alpha: 1 });
       }
       return this._summary("render");
