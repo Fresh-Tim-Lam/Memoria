@@ -311,3 +311,7 @@ force   = 1.0 / (1 + 0.75 * level)
   - 人：背景化的节点之间的连线改成无色透明。
   - 实现：仅 `_drawBackgroundEdges`（两端都是背景层节点）alpha=0；`ghost:A → 前景 target` 的跨层虚线恢复显示，因为它是背景节点到前景入口、不属于“背景节点之间”。
   - 回归测试恢复 `ghostConnectorDrawn`；背景边仍按 alpha=0 绘制（不可见）。
+- 2026-11-15 连线透明的精确规则：
+  - 仅当一条边的两端节点 `layer=background` 时，alpha=0（无色透明）。
+  - 任一端是前景节点：保留颜色（alpha=0.5），包括 ghost:A → 前景 target 的跨层虚线。
+  - 实现：`_drawBackgroundEdges` 解析两端 scene node 并检查 `node.layer`，不再无条件 alpha=0。
