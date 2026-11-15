@@ -285,3 +285,6 @@ force   = 1.0 / (1 + 0.75 * level)
   - 代码检查：虚线六边形来自 `_paintGhost()`（背景入口幽灵，label L0_1），不是 `_paintGroupCluster`；簇节点本身只有实心/空心。
   - 消失原因：`_paintGroupCluster` 对非直连簇使用 `globalAlpha=0.22`，在深色背景上几乎不可见。
   - 修复：ghost 改成白色实线空心（去掉 `setLineDash([4,2])`），并按 hover 直连规则调暗；非直连簇 dim alpha 提到 0.48，ghost dim 用 0.38。
+- 2026-11-15 关联导航的空心归属：
+  - 人：关联情况的空心样式应该给“上一站”关联他的节点。
+  - 实现：`enterMultilevelNode` 的 `hollowNodeId = isAssociationLeaf ? returnViaBridge : targetId`；联想 leaf 中桥节点（如 node-006）空心，target（如 node-011）正常亮。
