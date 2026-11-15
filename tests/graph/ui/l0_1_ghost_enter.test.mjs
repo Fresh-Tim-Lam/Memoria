@@ -683,16 +683,14 @@ try {
       && !nodeSubgraph.fg.includes("node-006")
       && nodeSubgraph.dataEdges === 1
       && nodeSubgraph.extendEdges === 1);
-    const nodeSubgraphLayersOk = !!(nodeSubgraph
-      && nodeSubgraph.layers.length === 2
-      && JSON.stringify(nodeSubgraph.depths) === JSON.stringify([1, 2])
-      && nodeSubgraph.layers[0].nodes === prevFgIds.length
-      && nodeSubgraph.layers[1].nodes === 7
-      && nodeSubgraph.bg0 > 0 && nodeSubgraph.bg1 > 0);
+    const nodeSubgraphNoBackgroundOk = !!(nodeSubgraph
+      && nodeSubgraph.layers.length === 0
+      && nodeSubgraph.depths.length === 0
+      && nodeSubgraph.bg0 === 0 && nodeSubgraph.bg1 === 0);
     const nodeSubgraphPanelOk = !!(nodeSubgraph && nodeSubgraph.panelVisible);
-    // 返回：点击同一 ghost A（两级背景不应阻断返回）
+    // 返回：联想 leaf 无 ghost A，由关联桥节点 node-001 直接承担返回。
     const backFromNode = await cdp.evalJS(SNAP);
-    const backFromNodePoint = pickTarget(backFromNode, "ghost:A", "node-001");
+    const backFromNodePoint = pickTarget(backFromNode, "node-001", "node-010");
     await ix.click(backFromNodePoint.x, backFromNodePoint.y);
     await cdp.waitFor(
       `(() => { const r=window.MemoriaApp.state.graphMultilevel.mounted.renderer; if(!r||!r.getPositions) return false; const ids=[...r.getPositions().keys()]; return ids.includes("node-006") && !ids.some((id)=>id.startsWith("bg1:")); })()`,
@@ -779,7 +777,7 @@ try {
       bgNodesParticipateInForce: bgMovedMax > 0.05,
       dragGhostMovedKp: kpMoved2 > 0.01,
       nodeSubgraphScene: nodeSubgraphOk,
-      nodeSubgraphTwoLayers: nodeSubgraphLayersOk,
+      nodeSubgraphNoBackground: nodeSubgraphNoBackgroundOk,
       nodeSubgraphLinkPanel: nodeSubgraphPanelOk,
       nodeSubgraphReturn: nodeSubgraphReturnOk,
       singleCanvas: afterGhost.canvasCount === 1 && parent.canvasCount === 1 && child.canvasCount === 1,

@@ -146,7 +146,7 @@ def test_l0_1_enter_group_keeps_background_ghost() -> None:
             "dragKpMovedGhost",
             "dragGhostMovedKp",
             "nodeSubgraphScene",
-            "nodeSubgraphTwoLayers",
+            "nodeSubgraphNoBackground",
             "nodeSubgraphLinkPanel",
             "nodeSubgraphReturn",
             "singleCanvas",

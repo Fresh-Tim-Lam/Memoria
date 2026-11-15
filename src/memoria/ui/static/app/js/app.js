@@ -2264,14 +2264,26 @@ async function call(fn, ...args) {
       degrees, files, names, groups: [], links: [],
       subgraph_nodes: (current.presentation?.subgraph_nodes || []).slice(),
     };
-    const layer0Nodes = (mounted.renderer.getVisibleNodes ? mounted.renderer.getVisibleNodes() : [])
-      .map((n) => ({ ...n, depth: 1 }));
-    const layer0Edges = multilevelVisibleStationEdges(current, mounted).map((e) => ({ ...e, depth: 1 }));
-    const layer1Nodes = (current.backgroundSnapshot || []).map((n) => ({ ...n, depth: 2 }));
-    const layer1Edges = (current.backgroundEdges || []).map((e) => ({ ...e, depth: 2 }));
-    const backgroundLayers = [];
-    if (layer0Nodes.length) backgroundLayers.push({ nodes: layer0Nodes, edges: layer0Edges });
-    if (layer1Nodes.length) backgroundLayers.push({ nodes: layer1Nodes, edges: layer1Edges });
+    // 2026-11-15（人）：点击“联想/联系型知识点”进入的是它自身的 leaf 图谱。
+    // 它和上一站知识图谱没有层级关系：只保留关联桥节点（用于返回），
+    // 不把上一站整张图/ L0_1 ghost 带进来。
+    const isAssociationLeaf = edges.length > 0 && neighborIds.size > 0;
+    let returnViaBridge = null;
+    let backgroundLayers = [];
+    let backgroundGhost = current.backgroundGhost || null;
+    if (isAssociationLeaf) {
+      returnViaBridge = [...neighborIds].find((id) => String(id) === String(current.focusNodeId))
+        || [...neighborIds][0] || null;
+      backgroundGhost = null; // 不保留上一站 L0_1 ghost
+    } else {
+      const layer0Nodes = (mounted.renderer.getVisibleNodes ? mounted.renderer.getVisibleNodes() : [])
+        .map((n) => ({ ...n, depth: 1 }));
+      const layer0Edges = multilevelVisibleStationEdges(current, mounted).map((e) => ({ ...e, depth: 1 }));
+      const layer1Nodes = (current.backgroundSnapshot || []).map((n) => ({ ...n, depth: 2 }));
+      const layer1Edges = (current.backgroundEdges || []).map((e) => ({ ...e, depth: 2 }));
+      if (layer0Nodes.length) backgroundLayers.push({ nodes: layer0Nodes, edges: layer0Edges });
+      if (layer1Nodes.length) backgroundLayers.push({ nodes: layer1Nodes, edges: layer1Edges });
+    }
     current.snapshot = mounted.renderer.captureViewState();
     const title = names[targetId] || targetId;
     const nextEntry = {
@@ -2282,11 +2294,12 @@ async function call(fn, ...args) {
       snapshot: null,
       focusNodeId: targetId,
       originNodeId: targetId,
-      // 返回唯一入口仍是 ghost A（保留上一站 L0_1 的幽灵及其跨层线）
-      backgroundGhost: current.backgroundGhost || null,
+      // 返回入口：普通子图仍是 ghost A；联想 leaf 由关联桥节点直接承担返回。
+      backgroundGhost,
       backgroundSnapshot: [],
       backgroundEdges: [],
       backgroundLayers,
+      returnViaBridge,
     };
     drill.stack.push(nextEntry);
     applyMultilevelView(nextEntry);
@@ -2781,11 +2794,18 @@ async function call(fn, ...args) {
       // 不再先变黄色、也不需要第二次点击。组节点仍走 groupClick 钻取。
       state.graphMultilevel.mounted.renderer.on("nodeClick", ({ node_id }) => {
         if (!node_id) return;
+        // 2026-11-15（人）：联想 leaf 的关联桥节点 = 返回上一站入口；不要打开文件预览。
+        const drill = state.graphMultilevel?.drill;
+        const curEntry = drill?.stack?.[drill.stack.length - 1];
+        if (curEntry && curEntry.returnViaBridge
+          && String(curEntry.returnViaBridge) === String(node_id)) {
+          backMultilevelView();
+          return;
+        }
         openGraphEditorJumpPreview(node_id);
         // rev50：带 presentation-only `subgraph_nodes` 标记的 KP 单击 = 进入其节点子图谱（通用入口）
         const subgraphIds = (multilevelPresentation().subgraph_nodes || []).map(String);
         if (subgraphIds.includes(String(node_id))) {
-          const drill = state.graphMultilevel?.drill;
           if (drill && drill.stack.length >= 2) {
             window.setTimeout(() => enterMultilevelNode(node_id), 140);
           }
