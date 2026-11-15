@@ -2055,10 +2055,19 @@ async function call(fn, ...args) {
     const target = String(nodeId || "");
     const out = new Set();
     if (!target) return out;
-    const nodes = new Set((entry?.vm?.nodes || []).map((n) => String(n.id)));
+    const rootPayload = state.graphMultilevel?.payload || {};
+    const nodeList = [
+      ...(entry?.vm?.nodes || []),
+      ...(rootPayload.vm?.nodes || []),
+    ];
+    const nodes = new Set(nodeList.map((n) => String(n.id)));
     if (!nodes.has(target)) return out;
+    const edgeList = [
+      ...(entry?.vm?.edges || []),
+      ...(rootPayload.vm?.edges || []),
+    ];
     const adj = new Map();
-    for (const e of entry?.vm?.edges || []) {
+    for (const e of edgeList) {
       if (String(e?.type) !== "reference") continue;
       const ends = multilevelEdgeEnds(e);
       if (!ends) continue;
@@ -2296,8 +2305,15 @@ async function call(fn, ...args) {
   function enterMultilevelReferenceComponent(targetId, component, current, mounted, drill, host) {
     const id = String(targetId);
     const ids = new Set([...component].map(String));
-    const nodePool = current.vm?.nodes || [];
-    const edgePool = current.vm?.edges || [];
+    const rootPayload = state.graphMultilevel?.payload || {};
+    const nodePool = [
+      ...(current.vm?.nodes || []),
+      ...(rootPayload.vm?.nodes || []),
+    ];
+    const edgePool = [
+      ...(current.vm?.edges || []),
+      ...(rootPayload.vm?.edges || []),
+    ];
     const nodes = nodePool
       .filter((n) => ids.has(String(n.id)))
       .map((n) => ({ ...n, presence: "shown" }));
@@ -2307,23 +2323,29 @@ async function call(fn, ...args) {
         return ends && ids.has(String(ends.source)) && ids.has(String(ends.target));
       })
       .map((e) => ({ ...e, presence: "shown" }));
-    const groups = (current.presentation?.groups || [])
-      .map((g) => ({ ...g, member_ids: (g.member_ids || []).map(String).filter((mid) => ids.has(mid)) }))
-      .filter((g) => (g.member_ids || []).length > 0 || g.empty_container);
-    const groupIds = new Set(groups.map((g) => `group:${String(g.group_id)}`));
-    const links = (current.presentation?.links || []).filter((ln) => {
+    const groups = [];
+    const links = [
+      ...(current.presentation?.links || []),
+      ...(rootPayload.presentation?.links || []),
+    ].filter((ln) => {
       const s = String(ln.source || "");
       const t = String(ln.target || "");
-      return (ids.has(s) || groupIds.has(s)) && (ids.has(t) || groupIds.has(t));
+      return ids.has(s) && ids.has(t);
     });
     const degrees = {};
     const files = {};
     const names = {};
+    const curDegrees = current.presentation?.degrees || {};
+    const rootDegrees = rootPayload.presentation?.degrees || {};
+    const curFiles = current.presentation?.files || {};
+    const rootFiles = rootPayload.presentation?.files || {};
+    const curNames = current.presentation?.names || {};
+    const rootNames = rootPayload.presentation?.names || {};
     for (const nid of ids) {
       const n = nodePool.find((x) => String(x.id) === nid) || {};
-      degrees[nid] = Number((current.presentation?.degrees || {})[nid] || 0);
-      files[nid] = String((current.presentation?.files || {})[nid] || "");
-      names[nid] = String((current.presentation?.names || {})[nid] || n.name || n.label || nid);
+      degrees[nid] = Number(curDegrees[nid] || rootDegrees[nid] || 0);
+      files[nid] = String(curFiles[nid] || rootFiles[nid] || "");
+      names[nid] = String(curNames[nid] || rootNames[nid] || n.name || n.label || nid);
     }
     const presentation = {
       degrees,
@@ -2388,9 +2410,19 @@ async function call(fn, ...args) {
     const byId = new Map();
     for (const n of allNodeRecords) if (n && n.id != null) byId.set(String(n.id), n);
     if (!byId.has(targetId)) return false;
-    // reference 连通分量 > 1：进入该子图（不是 extend leaf）。
+    // reference 连通分量 > 1 且该节点没有自己的 extend 子节点：
+    // 进入 reference 子图（如 node-002 的 LL）。有 extend 子节点的关联节点仍走 association leaf。
+    const rootEdgePool = [
+      ...(current.vm?.edges || []),
+      ...(rootPayload.vm?.edges || []),
+    ];
+    const hasOutgoingExtend = rootEdgePool.some((e) => {
+      if (String(e?.type) !== "extend") return false;
+      const ends = multilevelEdgeEnds(e);
+      return !!ends && String(ends.source) === targetId;
+    });
     const referenceComponent = multilevelReferenceComponent(targetId, current);
-    if (referenceComponent.size > 1) {
+    if (referenceComponent.size > 1 && !hasOutgoingExtend) {
       return enterMultilevelReferenceComponent(targetId, referenceComponent, current, mounted, drill, host);
     }
     const neighborIds = new Set();
@@ -2422,8 +2454,7 @@ async function call(fn, ...args) {
     }
     let fgIds = [targetId, ...neighborIds].filter((id) => byId.has(id));
     const presentationLinks = [];
-    const presentationGroups = [];
-    const isAssociationLeaf = edges.length > 0 && neighborIds.size > 0;
+    let presentationGroups = [];    const isAssociationLeaf = edges.length > 0 && neighborIds.size > 0;
     let bridgeId = null;
     if (isAssociationLeaf) {
       // 人 2026-11-15：联想 leaf 不只是一对节点；把当前站的直连 KP /
@@ -2527,6 +2558,11 @@ async function call(fn, ...args) {
     const files = {};
     const curFiles = current.presentation?.files || {};
     for (const id of fgIds) if (curFiles[id]) files[id] = String(curFiles[id]);
+    if (isAssociationLeaf && bridgeId) {
+      // 桥节点必须可见，不能被它所在的折叠分组吞掉；否则“返回上一站”入口消失。
+      presentationGroups = presentationGroups.filter((g) =>
+        !(g.member_ids || []).map(String).includes(String(bridgeId)));
+    }
     const presentation = {
       degrees, files, names, groups: presentationGroups, links: presentationLinks,
       subgraph_nodes: (current.presentation?.subgraph_nodes || []).slice(),
