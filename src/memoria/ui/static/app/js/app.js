@@ -2058,6 +2058,7 @@ async function call(fn, ...args) {
     // 2026-11-15：snapshot 必须最后恢复。背景层/幽灵会在 set 时启动力模拟，
     // 若先 restore 再挂背景，返回上一站会重新布局（画面闪、L0_x 位置变化）。
     if (entry.snapshot) mounted.renderer.restoreViewState(entry.snapshot);
+    mounted.renderer.setHollowNode?.(entry.hollowNodeId || null);
     renderMultilevelDrillbar();
     return true;
   }
@@ -2200,6 +2201,8 @@ async function call(fn, ...args) {
       backgroundSnapshot: emptyGroup ? [] : backgroundSnapshot,
       backgroundEdges: emptyGroup ? [] : backgroundEdges,
       groupId: String(groupId),
+      // 点击簇产生导航：空簇 station 中显示的就是这个簇节点本身，保持空心。
+      hollowNodeId: emptyGroup ? `group:${String(groupId)}` : null,
       crossEdges: crossEdges.length,
       focusNodeId: multilevelHighestDegreeNode(childVm, childPresentation),
       originNodeId: mounted.renderer._selectedId || null,
@@ -2434,6 +2437,7 @@ async function call(fn, ...args) {
       snapshot: null,
       focusNodeId: targetId,
       originNodeId: targetId,
+      hollowNodeId: targetId,
       // 返回入口：普通子图仍是 ghost A；联想 leaf 由关联桥节点直接承担返回。
       backgroundGhost,
       backgroundSnapshot: [],

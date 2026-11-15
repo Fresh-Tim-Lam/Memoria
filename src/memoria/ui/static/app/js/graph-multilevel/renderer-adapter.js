@@ -685,6 +685,7 @@
       this._drawScheduled = false;
       this._forceHold = false;
       this._hoverId = null;
+      this._hollowNodeId = null;
       this._fadeFrame = null;
       this._fadeStart = 0;
       this._fadeDuration = 0;
@@ -1879,6 +1880,7 @@
         selectedNeighbors: [...this._selectedNeighbors],
         selection: this._selection ? JSON.parse(JSON.stringify(this._selection)) : null,
         highlightId: this._highlightId,
+        hollowNodeId: this._hollowNodeId,
         focusNodeId: this._focusNodeId,
         layoutFocusId: this._layoutFocusId,
         collapsedGroups: [...this._collapsedGroups],
@@ -1897,6 +1899,7 @@
       this._selectedNeighbors = new Set(snapshot.selectedNeighbors || []);
       this._selection = snapshot.selection || null;
       this._highlightId = snapshot.highlightId || null;
+      this._hollowNodeId = snapshot.hollowNodeId || null;
       this._focusNodeId = snapshot.focusNodeId || null;
       this._layoutFocusId = snapshot.layoutFocusId || null;
       this._collapsedGroups = new Set(snapshot.collapsedGroups || []);
@@ -1954,6 +1957,13 @@
       schedule(() => {
         if (this._fadeFrame && this._ctx) this._draw();
       });
+    }
+
+    /** 点击产生导航的节点：进入下一站后保持空心样式（不是第四种样式）。 */
+    setHollowNode(nodeId) {
+      this._hollowNodeId = nodeId == null ? null : String(nodeId);
+      if (this._ctx) this._draw();
+      return this._hollowNodeId;
     }
 
     /** 搜索定位/正文链接 hover 的高亮（Presentation 瞬态；不进 VM）。 */
@@ -2075,16 +2085,17 @@
       const calls = view.calls || { nodes: 0, labels: 0, text: 0 };
       const group = node.group;
       if (!group) return;
+      const radius = node.radius;
       const nodeId = String(node.id || `group:${String(group.group_id)}`);
       const hovered = !!this._hoverId && this._hoverId === nodeId;
       const hoverNeighbors = this._hoverId ? this._hoverNeighbors() : null;
       const hoverNeighbor = !!hoverNeighbors && hoverNeighbors.has(nodeId);
       const dim = !!hoverNeighbors && !hovered && !hoverNeighbor;
       const selectedGroup = this._selectedGroupId === group.group_id;
-      const radius = node.radius;
+      const navHollow = this._hollowNodeId != null && String(this._hollowNodeId) === nodeId;
+      const hollow = hovered || ((selectedGroup || navHollow) && !dim);
       if (dim && "globalAlpha" in ctx) ctx.globalAlpha = 0.22;
-      // hover / 选中簇节点：统一的白色实线空心六边形（不再有蓝色虚线选中态）。
-      if (hovered || selectedGroup) {
+      if (hollow) {
         drawHexagon(ctx, node.x, node.y, radius);
         ctx.fillStyle = "rgba(10,13,19,0.92)";
         if (ctx.fill) ctx.fill();
@@ -2116,7 +2127,7 @@
       // task-391 rev26：空容器（L0_2..L0_4）没有成员，不画 “0” 成员数徽标（名字已统一 L0_x）。
       if (!group.empty_container) {
         drawGroupBadge(ctx, node.x + radius * 0.7, node.y - radius * 0.7, group.member_ids.length,
-          (hovered || selectedGroup) ? "#f0f6fc" : "#0d1117");
+          hollow ? "#f0f6fc" : "#0d1117");
       }
       if (view.groupHit) view.groupHit.push({ kind: "circle", x: node.x, y: node.y, r: radius + 4, group, selected: selectedGroup });
       if (ctx.fillText) {
@@ -2124,7 +2135,7 @@
         ctx.textAlign = "center";
         ctx.textBaseline = "top";
         const ctext = truncateTextWidth(ctx, String(node.label || ""), Math.max(40, radius * 2 + 8));
-        ctx.fillStyle = hovered ? VISUAL.nodeHover : (selectedGroup ? "#f0f6fc" : (VISUAL.nodeMuted || "#8b949e"));
+        ctx.fillStyle = hollow ? VISUAL.nodeHover : (selectedGroup ? "#f0f6fc" : (VISUAL.nodeMuted || "#8b949e"));
         ctx.fillText(ctext, node.x, node.y + radius + 4);
         calls.labels += 1;
         const cw = ctx.measureText ? ctx.measureText(ctext).width : ctext.length * 6;
@@ -2176,25 +2187,25 @@
       const inSelection = selectionActive && (selected || this._selectedNeighbors.has(data.id));
       const focusId = this._hoverId || this._highlightId || null;
       const hoverNeighbor = !!(this._hoverId && this._hoverNeighbors().has(data.id));
-      const dim = selectionActive
-        ? !inSelection
-        : (!!focusId && !hovered && !highlighted && !hoverNeighbor);
+      const hoverActive = !!this._hoverId;
+      // 2026-11-15（人）：全类型节点只有三种样式 —— 正常亮 / hover 时非高亮变暗 / 空心。
+      // 空心 = 鼠标悬停，或点击自己产生导航进入下一站；背景化只是在正常亮上叠参数。
+      const navHollow = selected || (this._hollowNodeId != null && String(this._hollowNodeId) === String(data.id));
+      const dim = hoverActive ? (!hovered && !hoverNeighbor) : false;
+      const hollow = hovered || (navHollow && !dim);
       const r = visualRadius(data, this._degreeInfo, hovered, highlighted);
       const degree = data.kind === "kp" ? this._degreeInfo?.map.get(data.id) : null;
       const ratio = degreeMax && Number.isFinite(degree) ? Math.max(0, Math.min(1, degree / degreeMax)) : null;
       let fill;
-      if (selected) fill = VISUAL.nodeHover;
-      else if (hovered) fill = "rgba(10,13,19,0.92)"; // 空心样式：内部压暗，外环高亮
-      else if (highlighted) fill = VISUAL.nodeTarget;
+      if (hollow) fill = "rgba(10,13,19,0.92)"; // 空心样式：内部压暗，外环高亮
       else if (dim) fill = VISUAL.nodeDim;
       else if (data.range_ok === false) fill = VISUAL.nodeInvalid;
       else if (data.kind === "kp" && ratio != null) fill = galaxyColor(ratio);
       else fill = VISUAL.node;
       let halo = 0;
-      if (selected) halo = 0.6;
-      else if (hovered) halo = 0.6;
-      else if (highlighted) halo = 0.4;
+      if (hollow) halo = 0.6;
       else if (dim) halo = 0.1;
+      else if (highlighted) halo = 0.4;
       else if (ratio != null) halo = 0.14 + ratio * 0.3;
       else halo = 0.12;
       if (data.kind === "kp") {
@@ -2205,18 +2216,18 @@
         ctx.fillStyle = fill;
         if (ctx.fill) ctx.fill();
         if (ctx.stroke && !dim) {
-          ctx.strokeStyle = data.root_exempt ? "#e5c07b" : withAlpha(VISUAL.node, 0.35);
-          ctx.lineWidth = data.root_exempt ? 2.2 : 1.2;
-          if (ctx.setLineDash && data.root_exempt) ctx.setLineDash([3, 2]);
+          ctx.strokeStyle = hollow ? "#f0f6fc" : (data.root_exempt ? "#e5c07b" : withAlpha(VISUAL.node, 0.35));
+          ctx.lineWidth = hollow ? 2 : (data.root_exempt ? 2.2 : 1.2);
+          if (ctx.setLineDash && data.root_exempt && !hollow) ctx.setLineDash([3, 2]);
           ctx.stroke();
           if (ctx.setLineDash) ctx.setLineDash([]);
         }
       }
-      if ((selected || inSelection || hovered || highlighted) && ctx.beginPath && ctx.arc && ctx.stroke) {
+      if ((hollow || inSelection || highlighted) && ctx.beginPath && ctx.arc && ctx.stroke) {
         ctx.beginPath();
-        ctx.arc(node.x, node.y, r + (selected ? 2.2 : 1.5), 0, TAU);
-        ctx.strokeStyle = selected ? "#f0f6fc" : (inSelection ? "rgba(88,166,255,0.62)" : VISUAL.focus);
-        ctx.lineWidth = selected ? 2 : (inSelection ? 1.2 : 2);
+        ctx.arc(node.x, node.y, r + (hollow ? 2.2 : 1.5), 0, TAU);
+        ctx.strokeStyle = hollow ? "#f0f6fc" : (inSelection ? "rgba(88,166,255,0.62)" : VISUAL.focus);
+        ctx.lineWidth = hollow ? 2 : (inSelection ? 1.2 : 2);
         ctx.stroke();
       }
       if (data.id === this._focusNodeId && ctx.beginPath && ctx.arc && ctx.stroke) {
