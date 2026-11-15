@@ -2070,7 +2070,19 @@ async function call(fn, ...args) {
     const nodes = (current.vm?.nodes || [])
       .filter((n) => members.has(String(n.id)))
       .map((n) => ({ ...n, presence: "shown" }));
-    if (!nodes.length) return false;
+    // 2026-11-15（人）：簇节点也必须能进入自己的子图，哪怕簇里什么都没有。
+    // 空簇进入后用一个代表它自己的 cluster 占位节点，避免“点进去是空白”。
+    if (!nodes.length) {
+      nodes.push({
+        id: `empty-cluster:${String(groupId)}`,
+        kind: "cluster",
+        label: group.section || group.label || String(groupId),
+        member_count: 0,
+        role: "member",
+        presence: "shown",
+        root_exempt: false,
+      });
+    }
     const edges = [];
     const crossEdges = [];
     for (const e of current.vm?.edges || []) {
