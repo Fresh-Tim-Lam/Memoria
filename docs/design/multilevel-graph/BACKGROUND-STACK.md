@@ -302,3 +302,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - 实现：`_drawBackgroundEdges` 使用 `alpha=0`（背景快照数据边/presentation 边均不显影）；`_paintGhost` 不再画 ghost→target 的跨层虚线。
   - 背景节点本身仍按背景化样式显示（白色发光 + 深度衰减），只是连线不可见。
   - 回归测试改为 `ghostConnectorTransparent`（count=0 且 edge 数不变），L0_1 UI 回归 1 passed。
+- 2026-11-15 导航锚点：被点击节点保位，其他节点自由排布：
+  - 人：保持被点击发生导航行为的节点在视图中的位置不变，其他节点自由排布。
+  - 实现：`renderer.setNavigationAnchor()` 对单个 RenderNode 执行 `pin()`，同一时间只保留一个导航锚点；`render`/`update` 接 `opts.anchor`，在 `_syncScene` 后钉住锚点，力循环仍自由推动其他节点。
+  - 进入节点子图：锚点 = 被点击节点当前位置；进入簇：锚点 = 子图 focus（空簇则簇自身）在点击簇的位置；返回：锚点 = 被点击桥/簇当前位置。
+  - dev CDP：点 node-010 进入 leaf：node-010 位移 0.0、fixed=true，其他可见节点位移 2.4–114.8；点 L0_1_C2：子图 focus node-008 精确落在点击簇位置 (62.2455,312.8685)；点桥 node-001 返回前后坐标完全一致。
