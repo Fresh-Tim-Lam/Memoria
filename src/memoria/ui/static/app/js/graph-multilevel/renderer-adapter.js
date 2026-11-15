@@ -1297,15 +1297,18 @@
         return this._deferredSummary("update");
       }
       this._stopForceAnimation();
-      // focus 变化必须重排（否则旧位置让邻居塌成一列）；普通 update 保位
+      // focus 变化必须重排；带 viewState 的返回走“保位 + 剪掉子站节点”，不重排。
       const focusChanged = this._layoutFocusId !== this._focusNodeId;
-      const before = this.getPositions();
+      const viewState = opts.viewState || null;
+      const before = viewState && Array.isArray(viewState.positions)
+        ? new Map(viewState.positions)
+        : this.getPositions();
       const keep = (opts.relayout === true || focusChanged) ? null : before;
       const width = this._measureWidth();
       const height = this._measureHeight();
       this._ensureCanvas(width, height);
       const seed = this._seed == null ? fnv1a(vm.view_model_id || "vm") : this._seed;
-      const relayout = opts.relayout === true || focusChanged;
+      const relayout = !viewState && (opts.relayout === true || focusChanged);
       const layout = relayout
         ? computeForceLayout(
           { nodes: model.nodes, edges: model.edges }, seed, width, height,
@@ -1334,6 +1337,7 @@
         const old = before.get(id);
         if (!old || old.x !== p.x || old.y !== p.y) moved += 1;
       }
+      if (viewState) this.restoreViewState(viewState);
       this._draw();
       if (relayout && this._animateForce) {
         // task-382：focus 过渡以当前坐标为初值，rAF 逐帧收敛（不整图从零重排）

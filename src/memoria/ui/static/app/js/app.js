@@ -2038,7 +2038,12 @@ async function call(fn, ...args) {
     g.presentation = entry.presentation;
     mounted.setPresentation(entry.presentation);
     mounted.setFocusNode(entry.focusNodeId || null);
-    mounted.renderer.render(host, entry.vm, { viewState: entry.snapshot || null });
+    if (entry.snapshot && typeof mounted.renderer.update === "function") {
+      // 返回上一站：走增量 update，保留父站位置并“剪掉”子站节点，不重排。
+      mounted.renderer.update(entry.vm, { viewState: entry.snapshot });
+    } else {
+      mounted.renderer.render(host, entry.vm, { viewState: entry.snapshot || null });
+    }
     // task-391 rev29 C：先挂上一站背景快照（若有），再设入口幽灵；返回上一站时快照为空 ⇒ 清除。
     // rev50：节点子图谱支持多级背景层（L0_1 站 depth1 + 根站 depth2）；无 layers 时回退单层。
     if (entry.backgroundLayers && mounted.renderer.setBackgroundLayers) {
