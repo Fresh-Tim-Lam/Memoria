@@ -740,6 +740,23 @@
       this.setBackgroundLayers([]);
     }
 
+    /** 返回上一站时，把“仍在画布上的背景节点”当前位置交给 update 作为初值；
+     * 不读取历史 station snapshot，位置来自当前背景层，随后让力自己收敛。 */
+    getBackgroundPositions() {
+      const out = new Map();
+      const layers = Array.isArray(this._bgLayers) ? this._bgLayers : [];
+      layers.forEach((layer, layerIndex) => {
+        for (const n of layer.nodes || []) {
+          const rawId = String(n.id || "");
+          if (!rawId) continue;
+          const sceneNode = this._scene.get(this._backgroundNodeId(layerIndex, rawId));
+          if (sceneNode) out.set(rawId, { x: sceneNode.x, y: sceneNode.y });
+          else if (Number.isFinite(n.x) && Number.isFinite(n.y)) out.set(rawId, { x: n.x, y: n.y });
+        }
+      });
+      return out;
+    }
+
     /** 背景层节点 id（第 0 层 bg:<id>，第 N 层 bgN:<id>）。 */
     _backgroundNodeId(layerIndex, id) {
       const raw = String(id);
@@ -1304,15 +1321,16 @@
       // focus 变化必须重排；带 viewState 的返回走“保位 + 剪掉子站节点”，不重排。
       const focusChanged = this._layoutFocusId !== this._focusNodeId;
       const viewState = opts.viewState || null;
-      const before = viewState && Array.isArray(viewState.positions)
-        ? new Map(viewState.positions)
-        : this.getPositions();
+      const seedPositions = opts.positions ? new Map(opts.positions) : null;
+      const before = seedPositions
+        || (viewState && Array.isArray(viewState.positions) ? new Map(viewState.positions) : this.getPositions());
       const keep = (opts.relayout === true || focusChanged) ? null : before;
       const width = this._measureWidth();
       const height = this._measureHeight();
       this._ensureCanvas(width, height);
       const seed = this._seed == null ? fnv1a(vm.view_model_id || "vm") : this._seed;
-      const relayout = !viewState && (opts.relayout === true || focusChanged);
+      // 返回上一站：不改历史坐标，直接把当前背景层位置作为初值，然后让力自己作用。
+      const relayout = !!seedPositions || (!viewState && (opts.relayout === true || focusChanged));
       const layout = relayout
         ? computeForceLayout(
           { nodes: model.nodes, edges: model.edges }, seed, width, height,

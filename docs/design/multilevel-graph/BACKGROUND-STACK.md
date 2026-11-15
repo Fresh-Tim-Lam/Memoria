@@ -244,16 +244,14 @@ force   = 1.0 / (1 + 0.75 * level)
   - 人：簇节点也是，哪怕里面什么都没有，也得进入；这是封装好的行为，不是按涂改指引打补丁。
   - 实现：`enterMultilevelGroup` 去掉 `nodes.length === 0` 的早退；空簇不造伪节点，而是把簇自身加入 childPresentation.groups（member_ids=[]），并清空上一站背景/幽灵。进入后只渲染簇节点本身。
   - dev CDP：从 `新联想知识点` leaf 点击 `L_ASSOC` → stack 增加 `L_ASSOC`，VM=[]，visible=`group:demo:L_ASSOC`（kind=cluster，label=L_ASSOC）。
-- 2026-11-15 返回上一站不重排/不闪：
-  - 症状：点击 L0_2 进入后返回，L0_2 不在原位置，整个画面像刷新；空簇站内点簇自己回不去。
-  - 修复 1：已在某簇自己的站内时，再点该簇 → `backMultilevelView()`，不再压入同一个簇。
-  - 修复 2：`applyMultilevelView` 先挂背景层/幽灵，最后 `restoreViewState`；`renderer.render` 接受 `viewState`，在 draw 前恢复位置/相机并跳过入场力动画，避免先画新布局造成闪一下。
-  - dev CDP：L0_2 进入/返回前后 `captureViewState` 位置 diff count=0、max=0、camera 相同；空簇 `L_ASSOC` 再点返回 `新联想知识点`。
-- 2026-11-15 返回改为“原地剪掉子站节点”：
-  - 人指出不对称：进入簇是真正添加节点让力分布，返回却是直接恢复现场。
-  - 修复：返回不再走 `render` 重建，而走 `renderer.update(parentVm, {viewState})`：在现有场景上 project 父站 VM，移除只属于子站的节点，父站节点使用 snapshot 位置保位，不启动力重排/relax；相机/选中在 draw 前恢复。
-  - `renderer.update` 新增 viewState 分支：`relayout=false`、`prevPositions=viewState.positions`、draw 前 `restoreViewState`。
-  - dev CDP：L0_2 进入/返回位置 diff count=0、max=0，camera 完全一致；空簇自身点击返回正常。
+- 2026-11-15 返回阶段的早期尝试（已被下方“力作用返回”裁决取代）：
+  - 早期曾用 snapshot 恢复坐标 + `viewState` 渲染，验证过 position diff=0；但人明确否决“保存现场再还原”。
+  - 保留的有效子规则：已在某簇自己的站内时，再点该簇 → `backMultilevelView()`，不再压入同一个簇。
+- 2026-11-15 返回改为“修改显示节点 + 力作用”（最终裁决）：
+  - 人：返回上一站不在于把图谱变成不同“站”现场，也不在于保存节点位置再还原；应修改显示的节点，然后交给封装好的图谱节点作用力自己作用，用背景化的有无/强弱让“看起来像”。
+  - 实现：返回不再读取 `entry.snapshot` 坐标、不 restoreViewState；取当前背景层节点的实际画布位置 `getBackgroundPositions()` 作为 update 初值，`update(parentVm, {positions, relayout:true})` 移除子站节点/加回父站节点并启动力模拟，`forceFrames` 持续增加直至稳定。
+  - 视觉：旧的当前站画布用 `captureFrame`/`fadeOutFrame(180ms)` 作为背景化层退场；新父站节点在下方由力重新分布。
+  - dev CDP：L0_2 返回后 50ms `forceFrames=7`，550ms `forceFrames=45`，位置随力变化（不再固定 snapshot 坐标）；fade 180ms 后清空，stack 正确。
 - 2026-11-15 簇节点也纳入 hover 亮/暗规则：
   - “节点”定义包含 KP 与簇节点；hover 时只亮直连节点/簇（含 presentation links），其他 KP/簇及标签统一变暗。
   - 簇节点 hover 样式与 KP 一致：空心六边形（深色内填充 + 亮外环）；非直连簇用 muted fill/globalAlpha 变暗。
@@ -270,10 +268,11 @@ force   = 1.0 / (1 + 0.75 * level)
 - 2026-11-15 站间过渡改为“背景强弱”而不是硬切现场：
   - 人：点击簇展开子图谱、返回上一站，不应真的换成不同“站”现场；应通过背景化的有无/强弱让“看起来像”。
   - 实现：进入簇与返回时先 `renderer.captureFrame()` 捕获旧画布；新目标场景画好后用 `fadeOutFrame(frame,180)` 把旧画布作为渐隐背景层覆盖，180ms 内 alpha 1→0；旧层退场、目标层浮现，不再瞬时切换。
-  - 背景层仍是“上一站快照”，但视觉上以交叉淡出表达背景强度；返回仍使用 update 保位，不重新布局。
+  - 背景层仍表达上一站；返回不再用 snapshot 保位，而是用背景层当前位置 update + 力作用（见“力作用返回”段）。
   - dev CDP：返回后 50ms `_fadeFrame=true`，450ms 已清空；stack 正确；位置 diff 仍为 0。
 - 2026-11-15 全类型节点只有三种样式（人裁决）：
   - “节点”= KP + 簇节点；三种样式：① 正常亮（背景化只是在其上叠 opacity/尺寸/力的参数）② 悬停其他节点时，未参与 hover 高亮的节点变暗 ③ 鼠标悬停自身，或点击自身产生导航进入下一站时，该节点为空心。
   - 没有第四种 selected/highlight 填充色；KP 的 selected/target 实心样式已移除。
   - 导航来源通过 `entry.hollowNodeId` → `renderer.setHollowNode()` 带入下一站：联想 leaf 的 target、空簇 station 的簇自身保持空心；返回桥点击后清除。
   - hover 与导航空心的优先级：hovered → 空心；hover 其他时，参与高亮的导航节点仍空心，不参与的变暗。
+

@@ -2029,7 +2029,7 @@ async function call(fn, ...args) {
     bar.hidden = stack.length === 0;
   }
 
-  function applyMultilevelView(entry) {
+  function applyMultilevelView(entry, opts = {}) {
     const g = state.graphMultilevel;
     const host = $("#graph-2d-multilevel-root");
     const mounted = g?.mounted;
@@ -2038,8 +2038,14 @@ async function call(fn, ...args) {
     g.presentation = entry.presentation;
     mounted.setPresentation(entry.presentation);
     mounted.setFocusNode(entry.focusNodeId || null);
-    if (entry.snapshot && typeof mounted.renderer.update === "function") {
-      // 返回上一站：走增量 update，保留父站位置并“剪掉”子站节点，不重排。
+    if (opts.fromBack && typeof mounted.renderer.update === "function") {
+      // 返回上一站：只改显示节点；初值取当前背景层位置，然后让图谱力自己作用。
+      mounted.renderer.update(entry.vm, {
+        positions: opts.positions || undefined,
+        relayout: true,
+      });
+    } else if (entry.snapshot && typeof mounted.renderer.update === "function") {
+      // 其他保持位场景（如恢复指定深度）仍走快照。
       mounted.renderer.update(entry.vm, { viewState: entry.snapshot });
     } else {
       mounted.renderer.render(host, entry.vm, { viewState: entry.snapshot || null });
@@ -2057,7 +2063,7 @@ async function call(fn, ...args) {
     mounted.renderer.setExpandAll?.(state.graphMultilevel?.nav?.getMode?.() === "full");
     // 2026-11-15：snapshot 必须最后恢复。背景层/幽灵会在 set 时启动力模拟，
     // 若先 restore 再挂背景，返回上一站会重新布局（画面闪、L0_x 位置变化）。
-    if (entry.snapshot) mounted.renderer.restoreViewState(entry.snapshot);
+    if (entry.snapshot && !opts.fromBack) mounted.renderer.restoreViewState(entry.snapshot);
     mounted.renderer.setHollowNode?.(entry.hollowNodeId || null);
     renderMultilevelDrillbar();
     return true;
@@ -2455,11 +2461,13 @@ async function call(fn, ...args) {
     if (!drill || drill.stack.length <= 1) return false;
     const childSelected = state.graphMultilevel?.mounted?.renderer?._selectedId || null;
     // 2026-11-15（人）：返回不是瞬间换站现场，而是把旧站画布作为“背景化”层淡出。
-    const frame = state.graphMultilevel?.mounted?.renderer?.captureFrame?.();
+    const renderer = state.graphMultilevel?.mounted?.renderer;
+    const frame = renderer?.captureFrame?.();
+    const bgPositions = renderer?.getBackgroundPositions?.();
     drill.stack.pop();
     const parent = drill.stack[drill.stack.length - 1];
-    applyMultilevelView(parent);
-    if (frame) state.graphMultilevel?.mounted?.renderer?.fadeOutFrame?.(frame, 180);
+    applyMultilevelView(parent, { fromBack: true, positions: bgPositions });
+    if (frame) renderer?.fadeOutFrame?.(frame, 180);
     const ids = new Set((parent.vm.nodes || []).map((n) => String(n.id)));
     let target = childSelected && ids.has(String(childSelected)) ? String(childSelected) : null;
     if (!target) target = multilevelHighestDegreeNode(parent.vm, parent.presentation);
