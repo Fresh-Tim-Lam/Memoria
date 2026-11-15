@@ -225,3 +225,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - 数据：`node-012/013` 从 `demo:L0_1` 成员中移出，`demo:L_ASSOC` 不再作为 L0_1 子组；它们只存在于根 payload。
   - 实现：`enterMultilevelNode` 构建 leaf 时合并**根 payload 的全量节点/组/连线**，因此 L0_1 本地 VM 不显示这些深层内容，点进 node-011 后仍能拿到。
   - dev CDP：L0_1 可见 = 旧节点 + `node-011`（无 012/013/L_ASSOC）；leaf = `node-011/node-012/node-013` + `L_ASSOC`。
+- 2026-11-15 新联想 leaf 连线修复：
+  - 症状：leaf 显示 2 个新 KP + 簇，但看起来没有连线。
+  - 原因：`extend|node-011|node-012` 从 root payload 继承 `presence=suppressed`，renderer `_edgeList` 过滤掉。
+  - 修复：association leaf 的 `visibleEdges` 强制 `presence=shown`；`presentation.links` 的 reference/structure 线继续绘制。
+  - 结果：`node-011→node-012` 橙色 Association (extend)、`→node-013` 灰色 reference、`→L_ASSOC` 灰色 structure。
