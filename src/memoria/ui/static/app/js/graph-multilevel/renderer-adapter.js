@@ -2326,9 +2326,17 @@
         const groupIncident = !!selectedGroupId
           && this._selectedNeighbors.has(ends.source) && this._selectedNeighbors.has(ends.target);
         const incident = !!focusId && (ends.source === focusId || ends.target === focusId);
-        const dim = selectionActive ? !(selectionIncident || groupIncident) : !!focusId && !incident;
-        const alpha = dim ? VISUAL.edgeAlphaDim : (focusId || selectionActive ? VISUAL.edgeAlphaActive : VISUAL.edgeAlpha);
-        const lineWidth = (incident || selectionIncident || groupIncident) ? VISUAL.edgeWidthActive : VISUAL.edgeWidth;
+        // 2026-11-15：association/extend 边是“联想关系”的主视觉，不随 focus 变暗；
+        // 否则新建联想节点看起来像“没有连边”。
+        const dim = selectionActive
+          ? !(selectionIncident || groupIncident)
+          : (edge.type === "extend" ? false : !!focusId && !incident);
+        const alpha = dim ? VISUAL.edgeAlphaDim
+          : (edge.type === "extend" ? 0.95
+            : (focusId || selectionActive ? VISUAL.edgeAlphaActive : VISUAL.edgeAlpha));
+        const lineWidth = edge.type === "extend"
+          ? 2.4
+          : ((incident || selectionIncident || groupIncident) ? VISUAL.edgeWidthActive : VISUAL.edgeWidth);
         const padR = Math.max(radiusOf(ends.source), radiusOf(ends.target)) + (incident || selectionIncident ? 2 : 0);
         drawDirectedEdge(
           ctx, a.x, a.y, b.x, b.y, padR,

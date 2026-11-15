@@ -2055,8 +2055,8 @@ async function call(fn, ...args) {
       if (!ends) continue;
       const a = members.has(String(ends.source));
       const b = members.has(String(ends.target));
-      if (a && b) edges.push(e);
-      else if (a || b) crossEdges.push(e);
+      if (a && b) edges.push({ ...e, presence: "shown" });
+      else if (a || b) crossEdges.push({ ...e, presence: "shown" });
     }
     const childGroups = multilevelChildGroups(current.presentation, groupId)
       .map((cg) => ({ ...cg, member_ids: (cg.member_ids || []).filter((id) => members.has(String(id))) }))
