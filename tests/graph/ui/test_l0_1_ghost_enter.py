@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """L0_1 折叠容器 → 子图 backgroundGhost 回归（task-391 rev12，真机 CDP）。
 
 动机（Lead 真机复核发现的回归）：父视图把 container 组折叠成簇节点后，成员是 hidden、
@@ -140,7 +140,7 @@ def test_l0_1_enter_group_keeps_background_ghost() -> None:
             "backClearsBackground",
             "parentOnlyCollapsedCluster",
             "childHasNode001AndGhost",
-            "ghostConnectorDrawn",
+            "ghostConnectorTransparent",
             "drillbarOnlyCrumbsNoBack",
             "textNotSelectable",
             "dragKpMovedGhost",
@@ -156,3 +156,4 @@ def test_l0_1_enter_group_keeps_background_ghost() -> None:
         shutil.rmtree(work_kb, ignore_errors=True)
         shutil.rmtree(cfg_dir, ignore_errors=True)
         shutil.rmtree(raw_out.parent, ignore_errors=True)
+

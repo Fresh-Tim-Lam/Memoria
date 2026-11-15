@@ -787,9 +787,8 @@
         const a = edge.source === "ghost:A" ? this._scene.get("ghost:A") : this._scene.get(this._backgroundNodeId(li, edge.source));
         const b = edge.target === "ghost:A" ? this._scene.get("ghost:A") : this._scene.get(this._backgroundNodeId(li, edge.target));
         if (!a || !b) continue;
-        const depth = Math.max(1, Number(edge.depth) || 1);
-        const lg = Math.log2(depth + 1);
-        const alpha = Math.max(0.18, 0.5 - 0.1 * lg);
+        // 2026-11-15（人）：背景化节点的连线全部透明，不参与视觉。
+        const alpha = 0;
         const type = String(edge.type || "reference");
         // 用 drawDirectedEdge 的 alpha 参数直接绘制（保留箭头/线型语义），不再改外层 globalAlpha
         drawDirectedEdge(
@@ -2070,20 +2069,7 @@
      *  不新增 edge、不进 VM/`_edgeList`/edge 统计，只是幽灵到子图入口的视觉连接。 */
     _paintGhost(ctx, node, view) {
       const calls = view.calls || { nodes: 0, labels: 0, text: 0 };
-      const targetId = node.data && node.data.targetId != null ? String(node.data.targetId) : "";
-      const target = targetId ? this._scene.get(targetId) : null;
-      if (target && ctx.beginPath && ctx.moveTo && ctx.lineTo && ctx.stroke) {
-        ctx.save?.();
-        ctx.beginPath();
-        ctx.moveTo(node.x, node.y);
-        ctx.lineTo(target.x, target.y);
-        ctx.strokeStyle = "rgba(88,166,255,0.55)";
-        ctx.lineWidth = 1.4;
-        if (ctx.setLineDash) ctx.setLineDash([5, 4]);
-        ctx.stroke();
-        if (ctx.setLineDash) ctx.setLineDash([]);
-        ctx.restore?.();
-      }
+      // 入口幽灵 A 的连接线也属于“背景化节点的连线”，保持透明。
       // 入口幽灵 A：它也是“被点击导航的节点”，只允许空心样式（不能再用虚线框，
       // 否则会被误读成第四种簇节点样式）。
       const ghostId = String(node.id || "");
