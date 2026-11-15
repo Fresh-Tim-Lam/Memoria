@@ -1,4 +1,4 @@
-﻿# 背景栈视图设计（Background Stack）
+# 背景栈视图设计（Background Stack）
 
 > 状态：**待多人研讨**（人提出，2026-11-06）；0.5 HOLD；未实现、未发布。
 > 替代：点击子图节点后“硬切换视图 + 返回按钮”的交互（task-389）。
@@ -242,5 +242,5 @@ force   = 1.0 / (1 + 0.75 * level)
   - dev CDP：leaf 中点击 `node-012` → stack 增加 `联想子图知识点 A`，VM=`node-012/node-011`，bridge=`node-011`；点击 bridge 返回 `新联想知识点`。
 - 2026-11-15 空簇也必须可进入：
   - 人：簇节点也是，哪怕里面什么都没有，也得进入；这是封装好的行为，不是按涂改指引打补丁。
-  - 实现：`enterMultilevelGroup` 去掉 `nodes.length === 0` 的早退；空簇生成 `empty-cluster:<group_id>` 的 cluster 占位节点（kind=cluster、role=member、member_count=0），进入后至少显示簇自己，面包屑可返回。
-  - dev CDP：从 `新联想知识点` leaf 点击 `L_ASSOC` → stack 增加 `L_ASSOC`，VM/visible = `empty-cluster:demo:L_ASSOC`。
+  - 实现：`enterMultilevelGroup` 去掉 `nodes.length === 0` 的早退；空簇不造伪节点，而是把簇自身加入 childPresentation.groups（member_ids=[]），并清空上一站背景/幽灵。进入后只渲染簇节点本身。
+  - dev CDP：从 `新联想知识点` leaf 点击 `L_ASSOC` → stack 增加 `L_ASSOC`，VM=[]，visible=`group:demo:L_ASSOC`（kind=cluster，label=L_ASSOC）。
