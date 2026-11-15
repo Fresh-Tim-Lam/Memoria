@@ -307,3 +307,7 @@ force   = 1.0 / (1 + 0.75 * level)
   - 实现：`renderer.setNavigationAnchor()` 对单个 RenderNode 执行 `pin()`，同一时间只保留一个导航锚点；`render`/`update` 接 `opts.anchor`，在 `_syncScene` 后钉住锚点，力循环仍自由推动其他节点。
   - 进入节点子图：锚点 = 被点击节点当前位置；进入簇：锚点 = 子图 focus（空簇则簇自身）在点击簇的位置；返回：锚点 = 被点击桥/簇当前位置。
   - dev CDP：点 node-010 进入 leaf：node-010 位移 0.0、fixed=true，其他可见节点位移 2.4–114.8；点 L0_1_C2：子图 focus node-008 精确落在点击簇位置 (62.2455,312.8685)；点桥 node-001 返回前后坐标完全一致。
+- 2026-11-15 连线透明的范围收窄：
+  - 人：背景化的节点之间的连线改成无色透明。
+  - 实现：仅 `_drawBackgroundEdges`（两端都是背景层节点）alpha=0；`ghost:A → 前景 target` 的跨层虚线恢复显示，因为它是背景节点到前景入口、不属于“背景节点之间”。
+  - 回归测试恢复 `ghostConnectorDrawn`；背景边仍按 alpha=0 绘制（不可见）。
