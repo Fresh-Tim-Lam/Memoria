@@ -275,4 +275,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - 没有第四种 selected/highlight 填充色；KP 的 selected/target 实心样式已移除。
   - 导航来源通过 `entry.hollowNodeId` → `renderer.setHollowNode()` 带入下一站：联想 leaf 的 target、空簇 station 的簇自身保持空心；返回桥点击后清除。
   - hover 与导航空心的优先级：hovered → 空心；hover 其他时，参与高亮的导航节点仍空心，不参与的变暗。
-
+- 2026-11-15 拖拽簇后返回的实际验证（节点多的层）：
+  - 场景：L0_1 站（8 个可见节点）拖动 `L0_1_C2` 到 (219,369) → 点击进入 C2 子站 → 返回。
+  - 修复前：返回 C2 从布局环位置 (333,229) 开始，丢了拖动位置。
+  - 修复后：进入时记录被点击簇的 `returnSeed`；返回时把它并入背景层位置，`update` 在 `_syncGroups/_syncScene` 后对 group 节点应用该位置，再让力作用。返回 20ms 位于 (219,369)，320ms 力收敛到 (222,372)，forceFrames 3→39。
+  - 根站拖动 `L0_1` 同类验证：seed (371,250) → 力后 (369,248)，forceFrames 4→46。
