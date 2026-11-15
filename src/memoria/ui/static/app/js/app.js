@@ -2218,7 +2218,8 @@ async function call(fn, ...args) {
     const current = drill.stack[drill.stack.length - 1];
     if (!current) return false;
     const targetId = String(nodeId);
-    if (String(current.focusNodeId || "") === targetId) return false;
+    // 根站 focus 可以是某个 subgraph 节点本身；这时仍要允许点进去。
+    if (drill.stack.length > 1 && String(current.focusNodeId || "") === targetId) return false;
     const byId = new Map((current.vm?.nodes || []).map((n) => [String(n.id), n]));
     if (!byId.has(targetId)) return false;
     const neighborIds = new Set();
