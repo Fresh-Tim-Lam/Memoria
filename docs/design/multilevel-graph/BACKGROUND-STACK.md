@@ -230,3 +230,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - 原因：`extend|node-011|node-012` 从 root payload 继承 `presence=suppressed`，renderer `_edgeList` 过滤掉。
   - 修复：association leaf 的 `visibleEdges` 强制 `presence=shown`；`presentation.links` 的 reference/structure 线继续绘制。
   - 结果：`node-011→node-012` 橙色 Association (extend)、`→node-013` 灰色 reference、`→L_ASSOC` 灰色 structure。
+- 2026-11-15 hover 与桥节点规则：
+  - hover 节点：直连 KP/簇节点保持亮，其余节点与标签变暗；悬停节点改空心（深色内填充 + 外环）。
+  - `extend`/association 边在任何情况下都不调暗；reference/structure 边仍按 focus/selection 变暗。
+  - 上一站桥接节点是设计的一部分，必须保留：association leaf 的 bridge 优先取 incoming extend 邻居（如 `node-006`），不是本节点 outgoing 的新节点。
+  - leaf 仍保留本节点 outgoing 直连（`node-012/013` + `L_ASSOC`），所以最终 VM = target + 上一站桥 + 本子图直连内容。
