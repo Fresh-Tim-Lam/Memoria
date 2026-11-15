@@ -297,3 +297,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - 根因：`multilevelHasAssociationEdge()` 把“有 extend 边”误当成“有子图导航能力”，且返回后的 selected 又被误当成空心。
   - 修复：删除该宽泛判据；只有 `presentation.subgraph_nodes` 显式声明入口的节点才导航。extend 边只表达语义关系，不等于可下钻。桥/普通 hub 点击只预览。
   - dev CDP：leaf hollow=node-001 → 点击回 L0_1（hollow 清空）；连续点 node-001 5 次 stack 保持 LL/L0_1；node-006 不导航；node-010 仍进入其声明子图。
+- 2026-11-15 背景化节点的连线全部透明：
+  - 人：背景化的节点的连线全部改成透明。
+  - 实现：`_drawBackgroundEdges` 使用 `alpha=0`（背景快照数据边/presentation 边均不显影）；`_paintGhost` 不再画 ghost→target 的跨层虚线。
+  - 背景节点本身仍按背景化样式显示（白色发光 + 深度衰减），只是连线不可见。
+  - 回归测试改为 `ghostConnectorTransparent`（count=0 且 edge 数不变），L0_1 UI 回归 1 passed。
