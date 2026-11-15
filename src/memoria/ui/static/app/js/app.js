@@ -2340,7 +2340,7 @@ async function call(fn, ...args) {
     const visibleEdges = edges.filter((e) => {
       const ends = multilevelEdgeEnds(e);
       return ends && fgIds.includes(String(ends.source)) && fgIds.includes(String(ends.target));
-    });
+    }).map((e) => ({ ...e, presence: "shown" }));
     if (!nodes.length || (!visibleEdges.length && !presentationLinks.length)) return false;
     const curNames = current.presentation?.names || {};
     const names = {};
