@@ -44,10 +44,12 @@ def test_dimension_selector_removed_from_multilevel_toolbar() -> None:
 
 
 def test_navigation_requires_real_subgraph_and_blocks_reentry() -> None:
-    """2026-11-15：有关联边 ≠ 有知识子图；无子图节点不得造伪 leaf。"""
+    """2026-11-15：reference 连通分量决定子图；extend 只做跨图关联。"""
     src = _src()
     assert "multilevelVisibleAssociationTarget" not in src
+    assert "function multilevelReferenceComponent" in src
     assert "sameAsCurrentOrigin" in src
-    assert "subgraphIds.includes(String(node_id)) && !sameAsCurrentOrigin" in src
+    assert "sameComponent" in src
+    assert "component.size > 1" in src
     assert "curEntry.originNodeId != null" in src
 

@@ -2050,6 +2050,43 @@ async function call(fn, ...args) {
     return true;
   }
 
+  /** 同一知识图内的 reference 连通分量（extend 不参与归属）。 */
+  function multilevelReferenceComponent(nodeId, entry) {
+    const target = String(nodeId || "");
+    const out = new Set();
+    if (!target) return out;
+    const nodes = new Set((entry?.vm?.nodes || []).map((n) => String(n.id)));
+    if (!nodes.has(target)) return out;
+    const adj = new Map();
+    for (const e of entry?.vm?.edges || []) {
+      if (String(e?.type) !== "reference") continue;
+      const ends = multilevelEdgeEnds(e);
+      if (!ends) continue;
+      const a = String(ends.source);
+      const b = String(ends.target);
+      if (!nodes.has(a) || !nodes.has(b)) continue;
+      if (!adj.has(a)) adj.set(a, new Set());
+      if (!adj.has(b)) adj.set(b, new Set());
+      adj.get(a).add(b);
+      adj.get(b).add(a);
+    }
+    const queue = [target];
+    out.add(target);
+    while (queue.length) {
+      const cur = queue.shift();
+      for (const next of adj.get(cur) || []) {
+        if (out.has(next)) continue;
+        out.add(next);
+        queue.push(next);
+      }
+    }
+    return out;
+  }
+
+  function multilevelComponentKey(ids) {
+    return `${ids.size}:${[...ids].sort().join('|')}`;
+  }
+
   function enterMultilevelGroup(groupId) {
     const g = state.graphMultilevel;
     const mounted = g?.mounted;
@@ -2251,6 +2288,87 @@ async function call(fn, ...args) {
    * 前景 = 该 KP + 其 extend 邻居 + 它们之间的真实 extend 边；背景 = 两级：
    *  layer0（depth=1）= 当前站（L0_1 子站）visible；layer1（depth=2）= 当前站的上一层背景快照（根站）。
    */
+  /**
+   * 进入节点所在 reference 连通子图。extend 不参与归属：
+   * 例如 node-002 属于 LL 的 reference 分量，进入的是 LL 子图，而不是伪 leaf。
+   * 上一站以 ghost A 保留，供点击返回。
+   */
+  function enterMultilevelReferenceComponent(targetId, component, current, mounted, drill, host) {
+    const id = String(targetId);
+    const ids = new Set([...component].map(String));
+    const nodePool = current.vm?.nodes || [];
+    const edgePool = current.vm?.edges || [];
+    const nodes = nodePool
+      .filter((n) => ids.has(String(n.id)))
+      .map((n) => ({ ...n, presence: "shown" }));
+    const edges = edgePool
+      .filter((e) => {
+        const ends = multilevelEdgeEnds(e);
+        return ends && ids.has(String(ends.source)) && ids.has(String(ends.target));
+      })
+      .map((e) => ({ ...e, presence: "shown" }));
+    const groups = (current.presentation?.groups || [])
+      .map((g) => ({ ...g, member_ids: (g.member_ids || []).map(String).filter((mid) => ids.has(mid)) }))
+      .filter((g) => (g.member_ids || []).length > 0 || g.empty_container);
+    const groupIds = new Set(groups.map((g) => `group:${String(g.group_id)}`));
+    const links = (current.presentation?.links || []).filter((ln) => {
+      const s = String(ln.source || "");
+      const t = String(ln.target || "");
+      return (ids.has(s) || groupIds.has(s)) && (ids.has(t) || groupIds.has(t));
+    });
+    const degrees = {};
+    const files = {};
+    const names = {};
+    for (const nid of ids) {
+      const n = nodePool.find((x) => String(x.id) === nid) || {};
+      degrees[nid] = Number((current.presentation?.degrees || {})[nid] || 0);
+      files[nid] = String((current.presentation?.files || {})[nid] || "");
+      names[nid] = String((current.presentation?.names || {})[nid] || n.name || n.label || nid);
+    }
+    const presentation = {
+      degrees,
+      files: Object.fromEntries(Object.entries(files).filter(([, v]) => v)),
+      names,
+      groups,
+      links,
+      subgraph_nodes: (current.presentation?.subgraph_nodes || [])
+        .map(String).filter((sid) => ids.has(sid)),
+    };
+    const targetSceneNode = mounted.renderer._scene?.get?.(id);
+    current.snapshot = mounted.renderer.captureViewState();
+    const ghostPos = targetSceneNode
+      ? { x: targetSceneNode.x - 120, y: targetSceneNode.y - 100 }
+      : { x: 120, y: 140 };
+    const nextEntry = {
+      vm: { ...current.vm, nodes, edges },
+      presentation,
+      title: names[id] || id,
+      crumb: multilevelShortCrumb(names[id] || id),
+      path: [...(current.path || []), names[id] || id],
+      snapshot: null,
+      focusNodeId: id,
+      originNodeId: id,
+      hollowNodeId: id,
+      componentKey: multilevelComponentKey(component),
+      returnSeed: targetSceneNode ? { [id]: { x: targetSceneNode.x, y: targetSceneNode.y } } : null,
+      backgroundGhost: {
+        x: ghostPos.x,
+        y: ghostPos.y,
+        radius: 20,
+        label: current.title || "上一站",
+        targetId: id,
+      },
+      backgroundSnapshot: [],
+      backgroundEdges: [],
+      backgroundLayers: [],
+      returnViaBridge: null,
+    };
+    const anchor = targetSceneNode ? { id, x: targetSceneNode.x, y: targetSceneNode.y } : null;
+    drill.stack.push(nextEntry);
+    applyMultilevelView(nextEntry, { anchor });
+    return true;
+  }
+
   function enterMultilevelNode(nodeId) {
     const g = state.graphMultilevel;
     const mounted = g?.mounted;
@@ -2270,6 +2388,11 @@ async function call(fn, ...args) {
     const byId = new Map();
     for (const n of allNodeRecords) if (n && n.id != null) byId.set(String(n.id), n);
     if (!byId.has(targetId)) return false;
+    // reference 连通分量 > 1：进入该子图（不是 extend leaf）。
+    const referenceComponent = multilevelReferenceComponent(targetId, current);
+    if (referenceComponent.size > 1) {
+      return enterMultilevelReferenceComponent(targetId, referenceComponent, current, mounted, drill, host);
+    }
     const neighborIds = new Set();
     const outgoingIds = [];
     const incomingIds = [];
@@ -2974,12 +3097,16 @@ async function call(fn, ...args) {
           return;
         }
         openGraphEditorJumpPreview(node_id);
-        // 节点导航能力必须由真实子图能力决定：presentation.subgraph_nodes。
-        // 仅“有关联边”不等于有知识子图；无子图的关联目标不得造出伪 leaf。
+        // 节点导航能力：显式子图入口，或节点在 reference 连通子图中有兄弟节点。
+        // extend 只表示跨子图关联，不负责子图归属。
         const subgraphIds = (multilevelPresentation().subgraph_nodes || []).map(String);
+        const component = multilevelReferenceComponent(node_id, curEntry);
+        const componentKey = multilevelComponentKey(component);
         const sameAsCurrentOrigin = !!curEntry && curEntry.originNodeId != null
           && String(curEntry.originNodeId) === String(node_id);
-        const wantsSubgraph = subgraphIds.includes(String(node_id)) && !sameAsCurrentOrigin;
+        const sameComponent = !!curEntry?.componentKey && curEntry.componentKey === componentKey;
+        const wantsSubgraph = (subgraphIds.includes(String(node_id)) || component.size > 1)
+          && !sameAsCurrentOrigin && !sameComponent;
         if (wantsSubgraph) {
           if (drill && drill.stack.length >= 1) {
             window.setTimeout(() => enterMultilevelNode(node_id), 140);
