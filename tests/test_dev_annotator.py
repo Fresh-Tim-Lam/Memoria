@@ -21,3 +21,21 @@ def test_outline_lives_in_shadow_root_not_body() -> None:
 def test_ensure_mounted_restores_outline_into_shadow_root() -> None:
     src = ANNOTATOR.read_text(encoding="utf-8")
     assert "if (!outline.isConnected) root.appendChild(outline);" in src
+
+
+def test_graph_annotations_capture_node_id_and_world_point() -> None:
+    """2026-11-15：批注板必须能把 canvas 点选映射到图谱节点。"""
+    src = ANNOTATOR.read_text(encoding="utf-8")
+    assert "function graphCaptureAt(e)" in src
+    assert "renderer._screenToWorld(canvasPoint.x, canvasPoint.y)" in src
+    assert "renderer._scene.pick(world.x, world.y)" in src
+    assert "node_id: hit ? String(hit.id) : null" in src
+    assert "world_point: { x: world.x, y: world.y }" in src
+    assert "graph: state.pending.graph || null" in src
+
+
+def test_graph_annotation_markers_follow_world_point() -> None:
+    src = ANNOTATOR.read_text(encoding="utf-8")
+    assert "function graphMarkerPos(item)" in src
+    assert "renderer._worldToScreen(Number(g.world_point.x), Number(g.world_point.y))" in src
+    assert "const graphPos = graphMarkerPos(item);" in src

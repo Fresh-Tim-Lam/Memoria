@@ -2,7 +2,7 @@
 // Injected through WebView2 CDP; not part of the product build.
 // Multi-annotation: every saved annotation gets a numbered marker and an editable row.
 (() => {
-  if (window.__MEMORIA_ANNOTATOR__) {
+  if (window.__MEMORIA_ANNOTATOR__ && !window.__MEMORIA_ANNOTATOR_FORCE__) {
     window.__MEMORIA_ANNOTATOR__.ensureMounted?.();
     return;
   }
@@ -189,10 +189,41 @@
     new MutationObserver(ensureMounted).observe(document.documentElement, { childList: true, subtree: true });
   } catch (_) { /* noop */ }
   setInterval(ensureMounted, 1500);
+  // 图谱会平移/缩放到力收敛；批注标记按 world_point 跟随重算。
+  setInterval(scheduleMarkers, 300);
 
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  function selectorOf(el) {
-    if (!(el instanceof Element)) return '';
+  // 2026-11-15（人）：批注板必须能定位画布里的图谱节点。
+  // canvas 不是 DOM 节点树，只能借助 MemoriaApp 的 renderer 做 screen → world → hitTest，
+  // 并把 node_id / world_point / camera 一起写进批注，后续才能精确复现。
+  function graphCaptureAt(e) {
+    const el = e && e.target;
+    if (!el || String(el.tagName || "").toLowerCase() !== "canvas") return null;
+    const app = window.MemoriaApp;
+    const renderer = app && app.state && app.state.graphMultilevel
+      && app.state.graphMultilevel.mounted && app.state.graphMultilevel.mounted.renderer;
+    if (!renderer || !renderer._scene || typeof renderer._screenToWorld !== "function") return null;
+    const rect = el.getBoundingClientRect();
+    const canvasPoint = {
+      x: Number(e.clientX) - rect.left,
+      y: Number(e.clientY) - rect.top,
+    };
+    const world = renderer._screenToWorld(canvasPoint.x, canvasPoint.y);
+    const hit = typeof renderer._scene.pick === "function" ? renderer._scene.pick(world.x, world.y) : null;
+    const drill = app.state.graphMultilevel.drill;
+    const stack = drill && Array.isArray(drill.stack) ? drill.stack : [];
+    return {
+      node_id: hit ? String(hit.id) : null,
+      node_kind: hit ? String(hit.kind || hit.drawKind || "") : null,
+      node_label: hit ? String(hit.label || "") : null,
+      station: stack.map((entry) => String(entry && entry.title || "")),
+      canvas_point: canvasPoint,
+      world_point: { x: world.x, y: world.y },
+      camera: renderer._camera ? { ...renderer._camera } : null,
+      canvas_rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+    };
+  }
+  function selectorOf(el) {    if (!(el instanceof Element)) return '';
     if (el.id) return '#' + CSS.escape(el.id);
     const parts = [];
     let cur = el;
@@ -231,6 +262,21 @@
     try { return item.selector ? document.querySelector(item.selector) : null; } catch (_) { return null; }
   }
   let markerRaf = 0;
+  function graphMarkerPos(item) {
+    const g = item && item.graph;
+    if (!g || !g.world_point) return null;
+    const el = targetOf(item);
+    const app = window.MemoriaApp;
+    const renderer = app && app.state && app.state.graphMultilevel
+      && app.state.graphMultilevel.mounted && app.state.graphMultilevel.mounted.renderer;
+    if (!el || !renderer || typeof renderer._worldToScreen !== "function") return null;
+    const rect = el.getBoundingClientRect();
+    const screen = renderer._worldToScreen(Number(g.world_point.x), Number(g.world_point.y));
+    return {
+      left: Math.max(0, Math.min(window.innerWidth - 20, rect.left + screen.x)),
+      top: Math.max(0, Math.min(window.innerHeight - 20, rect.top + screen.y)),
+    };
+  }
   function renderMarkers() {
     markerRaf = 0;
     const layer = $('#markers');
@@ -243,9 +289,12 @@
       const m = document.createElement('button');
       m.className = 'marker';
       m.textContent = String(i + 1);
-      m.title = item.note || item.text || item.selector || '';
-      m.style.left = Math.max(0, Math.min(window.innerWidth - 20, r.right - 9)) + 'px';
-      m.style.top = Math.max(0, Math.min(window.innerHeight - 20, r.top - 9)) + 'px';
+      m.title = item.graph
+        ? `${item.graph.node_id || 'canvas'}${item.graph.node_label ? ' · ' + item.graph.node_label : ''}\n${item.note || item.text || ''}`
+        : (item.note || item.text || item.selector || '');
+      const graphPos = graphMarkerPos(item);
+      m.style.left = (graphPos ? graphPos.left : Math.max(0, Math.min(window.innerWidth - 20, r.right - 9))) + 'px';
+      m.style.top = (graphPos ? graphPos.top : Math.max(0, Math.min(window.innerHeight - 20, r.top - 9))) + 'px';
       m.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); editItem(item.id); });
       layer.appendChild(m);
     });
@@ -255,7 +304,12 @@
     markerRaf = requestAnimationFrame(renderMarkers);
   }
   function openEditor(pending) {
-    $('#meta').textContent = `${pending.selector}\n${pending.url || ''}`;
+    const g = pending.graph;
+    const graphMeta = g
+      ? `\nnode: ${g.node_id || '(canvas)'}${g.node_label ? ' · ' + g.node_label : ''}`
+        + (g.station && g.station.length ? `\nstation: ${g.station.join(' / ')}` : '')
+      : '';
+    $('#meta').textContent = `${pending.selector}${graphMeta}\n${pending.url || ''}`;
     $('#selector').value = pending.selector || '';
     $('#text').value = pending.text || '';
     $('#note').value = pending.note || '';
@@ -268,7 +322,7 @@
     state.editingId = item.id;
     state.pending = {
       el: targetOf(item), selector: item.selector, text: item.text, note: item.note,
-      rect: item.rect, url: item.url,
+      rect: item.rect, url: item.url, graph: item.graph || null,
     };
     openEditor(state.pending);
     setActive(false);
@@ -292,7 +346,7 @@
     e.preventDefault();
     e.stopPropagation();
     state.editingId = null;
-    state.pending = { el, selector: selectorOf(el), text: (el.innerText || el.textContent || '').trim().slice(0, 500), rect: el.getBoundingClientRect().toJSON(), url: location.href };
+    state.pending = { el, selector: selectorOf(el), text: (el.innerText || el.textContent || '').trim().slice(0, 500), rect: el.getBoundingClientRect().toJSON(), url: location.href, graph: graphCaptureAt(e) };
     openEditor(state.pending);
     setActive(false);
   }
@@ -307,6 +361,7 @@
       text: ($('#text').value || '').trim(),
       note: ($('#note').value || '').trim(),
       rect: state.pending.rect || null,
+      graph: state.pending.graph || null,
     };
     const idx = state.items.findIndex((x) => String(x.id) === String(rec.id));
     if (idx >= 0) state.items[idx] = rec; else state.items.push(rec);
@@ -386,6 +441,7 @@
   window.__MEMORIA_ANNOTATOR__ = {
     toggle: () => setActive(!state.active),
     items: () => state.items.slice(),
+    graphAt: graphCaptureAt,
     ensureMounted,
   };
 })();
