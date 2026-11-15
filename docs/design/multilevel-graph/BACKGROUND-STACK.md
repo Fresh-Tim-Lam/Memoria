@@ -254,3 +254,7 @@ force   = 1.0 / (1 + 0.75 * level)
   - 修复：返回不再走 `render` 重建，而走 `renderer.update(parentVm, {viewState})`：在现有场景上 project 父站 VM，移除只属于子站的节点，父站节点使用 snapshot 位置保位，不启动力重排/relax；相机/选中在 draw 前恢复。
   - `renderer.update` 新增 viewState 分支：`relayout=false`、`prevPositions=viewState.positions`、draw 前 `restoreViewState`。
   - dev CDP：L0_2 进入/返回位置 diff count=0、max=0，camera 完全一致；空簇自身点击返回正常。
+- 2026-11-15 簇节点也纳入 hover 亮/暗规则：
+  - “节点”定义包含 KP 与簇节点；hover 时只亮直连节点/簇（含 presentation links），其他 KP/簇及标签统一变暗。
+  - 簇节点 hover 样式与 KP 一致：空心六边形（深色内填充 + 亮外环）；非直连簇用 muted fill/globalAlpha 变暗。
+  - 实现：`_paintGroupCluster` 读取 `_hoverId` / `_hoverNeighbors()`，不再无条件画实心白色六边形。
