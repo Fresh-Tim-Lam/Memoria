@@ -272,3 +272,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - 实现：进入簇与返回时先 `renderer.captureFrame()` 捕获旧画布；新目标场景画好后用 `fadeOutFrame(frame,180)` 把旧画布作为渐隐背景层覆盖，180ms 内 alpha 1→0；旧层退场、目标层浮现，不再瞬时切换。
   - 背景层仍是“上一站快照”，但视觉上以交叉淡出表达背景强度；返回仍使用 update 保位，不重新布局。
   - dev CDP：返回后 50ms `_fadeFrame=true`，450ms 已清空；stack 正确；位置 diff 仍为 0。
+- 2026-11-15 全类型节点只有三种样式（人裁决）：
+  - “节点”= KP + 簇节点；三种样式：① 正常亮（背景化只是在其上叠 opacity/尺寸/力的参数）② 悬停其他节点时，未参与 hover 高亮的节点变暗 ③ 鼠标悬停自身，或点击自身产生导航进入下一站时，该节点为空心。
+  - 没有第四种 selected/highlight 填充色；KP 的 selected/target 实心样式已移除。
+  - 导航来源通过 `entry.hollowNodeId` → `renderer.setHollowNode()` 带入下一站：联想 leaf 的 target、空簇 station 的簇自身保持空心；返回桥点击后清除。
+  - hover 与导航空心的优先级：hovered → 空心；hover 其他时，参与高亮的导航节点仍空心，不参与的变暗。
