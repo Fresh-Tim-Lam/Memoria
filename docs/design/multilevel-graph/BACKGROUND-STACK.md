@@ -258,3 +258,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - “节点”定义包含 KP 与簇节点；hover 时只亮直连节点/簇（含 presentation links），其他 KP/簇及标签统一变暗。
   - 簇节点 hover 样式与 KP 一致：空心六边形（深色内填充 + 亮外环）；非直连簇用 muted fill/globalAlpha 变暗。
   - 实现：`_paintGroupCluster` 读取 `_hoverId` / `_hoverNeighbors()`，不再无条件画实心白色六边形。
+- 2026-11-15 空心簇点击返回不闪：
+  - 原因 1：`groupClick` 先 `selectGroup` 并等 160ms 才进入 `enterMultilevelGroup`，自点击返回时先闪成蓝色选中态。
+  - 原因 2：`update(viewState)` 的 `computeLayout` 仍把 focus 放回画布中心，覆盖了 snapshot 中父站节点位置。
+  - 修复：`groupClick` 命中当前站 groupId 时同步 `backMultilevelView()`；`update` 在 `_syncScene` 前用 snapshot 坐标覆盖 layout positions。
+  - dev CDP：L_ASSOC 自点击 50ms 内返回；leaf 返回前后位置 diff count=0/max=0。
