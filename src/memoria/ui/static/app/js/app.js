@@ -2079,6 +2079,11 @@ async function call(fn, ...args) {
     if (!current) return false;
     // 2026-11-15（人）：进入簇子图同样是“背景化强弱”的过渡，不是硬切站现场。
     const enterFrame = mounted.renderer.captureFrame?.();
+    const originSceneId = `group:${String(groupId)}`;
+    const originSceneNode = mounted.renderer._scene?.get?.(originSceneId);
+    const returnSeed = originSceneNode
+      ? { [originSceneId]: { x: originSceneNode.x, y: originSceneNode.y } }
+      : null;
     const groups = Array.isArray(current.presentation?.groups) ? current.presentation.groups : [];
     const group = groups.find((x) => String(x.group_id) === String(groupId));
     if (!group) return false;
@@ -2212,6 +2217,8 @@ async function call(fn, ...args) {
       crossEdges: crossEdges.length,
       focusNodeId: multilevelHighestDegreeNode(childVm, childPresentation),
       originNodeId: mounted.renderer._selectedId || null,
+      // 返回时这一个节点以它离开画布时的位置作为力初值（不是整站 snapshot 还原）。
+      returnSeed,
     };
     drill.stack.push(nextEntry);
     applyMultilevelView(nextEntry);
@@ -2434,6 +2441,10 @@ async function call(fn, ...args) {
       if (layer1Nodes.length) backgroundLayers.push({ nodes: layer1Nodes, edges: layer1Edges });
     }
     current.snapshot = mounted.renderer.captureViewState();
+    const targetSceneNode = mounted.renderer._scene?.get?.(targetId);
+    const returnSeed = targetSceneNode
+      ? { [targetId]: { x: targetSceneNode.x, y: targetSceneNode.y } }
+      : null;
     const title = names[targetId] || targetId;
     const nextEntry = {
       vm: { ...current.vm, nodes, edges: visibleEdges },
@@ -2444,6 +2455,7 @@ async function call(fn, ...args) {
       focusNodeId: targetId,
       originNodeId: targetId,
       hollowNodeId: targetId,
+      returnSeed,
       // 返回入口：普通子图仍是 ghost A；联想 leaf 由关联桥节点直接承担返回。
       backgroundGhost,
       backgroundSnapshot: [],
@@ -2464,9 +2476,14 @@ async function call(fn, ...args) {
     const renderer = state.graphMultilevel?.mounted?.renderer;
     const frame = renderer?.captureFrame?.();
     const bgPositions = renderer?.getBackgroundPositions?.();
+    const childEntry = drill.stack[drill.stack.length - 1];
+    const seedPositions = new Map(bgPositions || []);
+    for (const [id, pos] of Object.entries(childEntry?.returnSeed || {})) {
+      if (pos) seedPositions.set(String(id), { x: Number(pos.x), y: Number(pos.y) });
+    }
     drill.stack.pop();
     const parent = drill.stack[drill.stack.length - 1];
-    applyMultilevelView(parent, { fromBack: true, positions: bgPositions });
+    applyMultilevelView(parent, { fromBack: true, positions: seedPositions });
     if (frame) renderer?.fadeOutFrame?.(frame, 180);
     const ids = new Set((parent.vm.nodes || []).map((n) => String(n.id)));
     let target = childSelected && ids.has(String(childSelected)) ? String(childSelected) : null;

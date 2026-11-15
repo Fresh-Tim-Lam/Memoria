@@ -1356,6 +1356,14 @@
       this._applyLayout(layout, model);
       this._syncGroups();
       this._syncScene(layout);
+      // 被拖过的簇节点属于 presentation group，不在 VM layout 里；单独用它离开时的位置作为力初值。
+      if (seedPositions) {
+        for (const [id, p] of seedPositions) {
+          if (!String(id).startsWith("group:")) continue;
+          const sn = this._scene.get(String(id));
+          if (sn && p) { sn.x = Number(p.x); sn.y = Number(p.y); }
+        }
+      }
       if (relayout && !this._animateForce) {
         this._scene.relax(layout.links, FORCE.ticks, {
           width, height, focusId: this._focusNodeId, pinFocusCenter: true, pinned: layout.pinned, smoothFocus: true,
