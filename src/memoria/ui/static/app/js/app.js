@@ -2220,13 +2220,30 @@ async function call(fn, ...args) {
     const current = drill.stack[drill.stack.length - 1];
     if (!current) return false;
     const targetId = String(nodeId);
-    if (String(current.focusNodeId || "") === targetId) return false;
-    const byId = new Map((current.vm?.nodes || []).map((n) => [String(n.id), n]));
+    const rootPayload = state.graphMultilevel?.payload || {};
+    // 根 payload 保留全量 demo 节点/组/连线；子站的局部 VM 可能故意隐藏
+    // “属于更深子图”的节点，但进入该子图时仍需用根数据构建。
+    const allNodeRecords = [
+      ...(current.vm?.nodes || []),
+      ...(rootPayload.vm?.nodes || []),
+    ];
+    const byId = new Map();
+    for (const n of allNodeRecords) if (n && n.id != null) byId.set(String(n.id), n);
     if (!byId.has(targetId)) return false;
     const neighborIds = new Set();
     const outgoingIds = [];
     const edges = [];
-    for (const e of current.vm?.edges || []) {
+    const seenEdgeIds = new Set();
+    const edgePool = [
+      ...(current.vm?.edges || []),
+      ...(rootPayload.vm?.edges || []),
+    ];
+    for (const e of edgePool) {
+      const eid = String(e?.id || "");
+      if (eid) {
+        if (seenEdgeIds.has(eid)) continue;
+        seenEdgeIds.add(eid);
+      }
       if (String(e.type) !== "extend") continue;
       const ends = multilevelEdgeEnds(e);
       if (!ends) continue;
@@ -2246,9 +2263,23 @@ async function call(fn, ...args) {
     if (isAssociationLeaf) {
       // 人 2026-11-15：联想 leaf 不只是一对节点；把当前站的直连 KP /
       // 簇节点（presentation-only demo links）和一跳邻居也带进来。
-      const curGroups = new Map((current.presentation?.groups || [])
-        .map((gr) => [String(gr.group_id || ""), gr]));
-      const curLinks = current.presentation?.links || [];
+      const groupPool = [
+        ...(current.presentation?.groups || []),
+        ...(rootPayload.presentation?.groups || []),
+      ];
+      const curGroups = new Map(groupPool.map((gr) => [String(gr.group_id || ""), gr]));
+      const linkPool = [
+        ...(current.presentation?.links || []),
+        ...(rootPayload.presentation?.links || []),
+      ];
+      const curLinks = [];
+      const seenPoolLinks = new Set();
+      for (const ln of linkPool) {
+        const key = `${ln?.source}|${ln?.target}|${ln?.kind || ""}`;
+        if (seenPoolLinks.has(key)) continue;
+        seenPoolLinks.add(key);
+        curLinks.push(ln);
+      }
       const seenLinks = new Set();
       const allowed = new Set([targetId]);
       bridgeId = [...neighborIds].find((id) => String(id) === String(current.focusNodeId))
