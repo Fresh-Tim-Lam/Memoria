@@ -338,3 +338,10 @@ force   = 1.0 / (1 + 0.75 * level)
   - 返回：进入分量站时创建 ghost A（label=上一站标题，targetId=被点击节点），点击 ghost 返回上一站；`返回上一站` 节点不再丢失。
   - 同 origin / 同 componentKey 的重入被阻止；`hollowNodeId` 给被点击节点。
   - dev CDP：root LL 点 node-002 → stack `LL / 第二个知识点`，ghost:A=true；点击 ghost → 回 LL，ghost 清除。
+- 2026-11-15 修正 reference 子图导航与返回桥：
+  - 问题：从关联 leaf 点击 node-002/003 不进入 LL；返回桥节点被其所在折叠组吞掉。
+  - 修复 1：`multilevelReferenceComponent()` 使用当前 VM + 根 payload 的 reference 边求分量，避免当前站隐藏节点导致分量只剩自己。
+  - 修复 2：`enterMultilevelReferenceComponent()` 使用当前+根 payload 构建完整分量节点/边；分量站不折叠 groups，直接显示全部分量 KP。
+  - 修复 3：有 outgoing extend 的关联节点仍走 association leaf（保留 extend 子节点）；否则 reference 分量 >1 进入分量站。
+  - 修复 4：association leaf 过滤包含 `returnViaBridge` 的 presentation group，保证桥节点可见、可点击返回。
+  - dev CDP：root 点 node-002 → LL 分量 node-001..009 + ghost；011 leaf → node-012 leaf 可见 bridge node-011；点击 ghost 回 LL。
