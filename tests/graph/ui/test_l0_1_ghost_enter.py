@@ -140,7 +140,7 @@ def test_l0_1_enter_group_keeps_background_ghost() -> None:
             "backClearsBackground",
             "parentOnlyCollapsedCluster",
             "childHasNode001AndGhost",
-            "ghostConnectorTransparent",
+            "ghostConnectorDrawn",
             "drillbarOnlyCrumbsNoBack",
             "textNotSelectable",
             "dragKpMovedGhost",
@@ -156,4 +156,6 @@ def test_l0_1_enter_group_keeps_background_ghost() -> None:
         shutil.rmtree(work_kb, ignore_errors=True)
         shutil.rmtree(cfg_dir, ignore_errors=True)
         shutil.rmtree(raw_out.parent, ignore_errors=True)
+
+
 

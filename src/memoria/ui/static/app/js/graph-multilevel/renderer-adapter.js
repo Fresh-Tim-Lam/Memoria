@@ -2094,7 +2094,21 @@
      *  不新增 edge、不进 VM/`_edgeList`/edge 统计，只是幽灵到子图入口的视觉连接。 */
     _paintGhost(ctx, node, view) {
       const calls = view.calls || { nodes: 0, labels: 0, text: 0 };
-      // 入口幽灵 A 的连接线也属于“背景化节点的连线”，保持透明。
+      // 入口幽灵 A → 前景入口的跨层连接不属于“背景节点之间的连线”，保留。
+      const targetId = node.data && node.data.targetId != null ? String(node.data.targetId) : "";
+      const target = targetId ? this._scene.get(targetId) : null;
+      if (target && ctx.beginPath && ctx.moveTo && ctx.lineTo && ctx.stroke) {
+        ctx.save?.();
+        ctx.beginPath();
+        ctx.moveTo(node.x, node.y);
+        ctx.lineTo(target.x, target.y);
+        ctx.strokeStyle = "rgba(88,166,255,0.55)";
+        ctx.lineWidth = 1.4;
+        if (ctx.setLineDash) ctx.setLineDash([5, 4]);
+        ctx.stroke();
+        if (ctx.setLineDash) ctx.setLineDash([]);
+        ctx.restore?.();
+      }
       // 入口幽灵 A：它也是“被点击导航的节点”，只允许空心样式（不能再用虚线框，
       // 否则会被误读成第四种簇节点样式）。
       const ghostId = String(node.id || "");

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * L0_1 æŠ˜å å®¹å™¨ â†’ è¿›å…¥å­å›¾ â†’ backgroundGhost å›žå½’ï¼ˆtask-391 rev12ï¼‰ã€‚
  *
  * 真实应用页面 + 真实 Edge，CDP Input 受信任拖拽：
@@ -523,17 +523,21 @@ try {
         target: t ? { x: t.x, y: t.y } : null,
         edgesBefore, edgesAfter: r.lastRender ? r.lastRender.edges : null,
       };    })()`);
-    // 2026-11-15（人裁决）：背景化节点的所有连线透明；ghost 跨层线也必须不存在。
-    const connectorTransparent = !!(conn && conn.ok && conn.count === 0
+    // 2026-11-15（人裁决）：仅“背景节点之间”的连线透明；ghost→前景入口的跨层线保留。
+    const eps = conn && conn.ghost && conn.target && conn.connectorFrom && conn.connectorTo
+      ? Math.max(dist(conn.connectorFrom, conn.ghost), dist(conn.connectorTo, conn.target))
+      : null;
+    const connectorOk = !!(conn && conn.ok && conn.count === 1 && eps != null && eps < 0.6
       && conn.edgesBefore === conn.edgesAfter);
     evidence.steps.push({
       step: "ghost-cross-layer-connector",
       count: conn ? conn.count : null,
+      endpointMaxErrPx: eps == null ? null : Math.round(eps * 100) / 100,
       ghost: conn ? conn.ghost : null,
       target: conn ? conn.target : null,
       edgesBefore: conn ? conn.edgesBefore : null,
       edgesAfter: conn ? conn.edgesAfter : null,
-      connectorTransparent,
+      connectorOk,
     });
 
     // â‘  æ‹– KP â†’ ghost ä½ç§» > 0
@@ -767,7 +771,7 @@ try {
       backClearsBackground: backOk,
       parentOnlyCollapsedCluster: parentHasCluster && !parentHasKp,
       childHasNode001AndGhost: childHasKp && childHasGhost,
-      ghostConnectorTransparent: connectorTransparent,
+      ghostConnectorDrawn: connectorOk,
       drillbarOnlyCrumbsNoBack: drillbarOk,
       textNotSelectable: noSelectOk,
       dragKpMovedGhost: ghostMoved > 0.01,
@@ -790,3 +794,4 @@ fs.mkdirSync(path.dirname(OUT), { recursive: true });
 fs.writeFileSync(OUT, JSON.stringify(evidence, null, 2), "utf8");
 console.log(JSON.stringify({ verdict: evidence.verdict, checks: evidence.checks, out: OUT }));
 if (evidence.verdict !== "PASS") process.exitCode = 1;
+
