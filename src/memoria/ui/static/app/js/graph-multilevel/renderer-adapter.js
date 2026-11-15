@@ -2012,10 +2012,27 @@
       const calls = view.calls || { nodes: 0, labels: 0, text: 0 };
       const group = node.group;
       if (!group) return;
+      const nodeId = String(node.id || `group:${String(group.group_id)}`);
+      const hovered = !!this._hoverId && this._hoverId === nodeId;
+      const hoverNeighbors = this._hoverId ? this._hoverNeighbors() : null;
+      const hoverNeighbor = !!hoverNeighbors && hoverNeighbors.has(nodeId);
+      const dim = !!hoverNeighbors && !hovered && !hoverNeighbor;
       const selectedGroup = this._selectedGroupId === group.group_id;
       const radius = node.radius;
-      // 默认：实心白色发光六边形；点击进入后：样式 B（蓝色双环虚线六边形）
-      if (selectedGroup) {
+      if (dim && "globalAlpha" in ctx) ctx.globalAlpha = 0.22;
+      // hover 簇节点：空心六边形（深色内填充 + 亮外环），与 KP 的空心语义一致。
+      if (hovered) {
+        drawHexagon(ctx, node.x, node.y, radius);
+        ctx.fillStyle = "rgba(10,13,19,0.92)";
+        if (ctx.fill) ctx.fill();
+        ctx.strokeStyle = "#f0f6fc";
+        ctx.lineWidth = 2.2;
+        if (ctx.stroke) ctx.stroke();
+        drawHexagon(ctx, node.x, node.y, radius + 3);
+        ctx.strokeStyle = "rgba(88,166,255,0.85)";
+        ctx.lineWidth = 1.2;
+        if (ctx.stroke) ctx.stroke();
+      } else if (selectedGroup) {
         drawHexagon(ctx, node.x, node.y, radius);
         ctx.fillStyle = "rgba(88,166,255,0.16)";
         if (ctx.fill) ctx.fill();
@@ -2030,19 +2047,19 @@
         if (ctx.stroke) ctx.stroke();
       } else {
         ctx.save?.();
-        if (ctx.shadowColor !== undefined) ctx.shadowColor = "rgba(240,246,252,0.95)";
-        if (ctx.shadowBlur !== undefined) ctx.shadowBlur = 14;
+        if (ctx.shadowColor !== undefined) ctx.shadowColor = dim ? "transparent" : "rgba(240,246,252,0.95)";
+        if (ctx.shadowBlur !== undefined) ctx.shadowBlur = dim ? 0 : 14;
         drawHexagon(ctx, node.x, node.y, radius);
-        ctx.fillStyle = "#f0f6fc";
+        ctx.fillStyle = dim ? VISUAL.nodeDim : "#f0f6fc";
         if (ctx.fill) ctx.fill();
-        ctx.strokeStyle = "#f0f6fc";
+        ctx.strokeStyle = dim ? VISUAL.nodeDim : "#f0f6fc";
         ctx.lineWidth = 1.6;
         if (ctx.stroke) ctx.stroke();
         if (ctx.shadowBlur !== undefined) ctx.shadowBlur = 0;
         if (ctx.shadowColor !== undefined) ctx.shadowColor = "transparent";
         ctx.restore?.();
         drawHexagon(ctx, node.x, node.y, radius + 3);
-        ctx.strokeStyle = "rgba(240,246,252,0.28)";
+        ctx.strokeStyle = dim ? "rgba(139,148,158,0.16)" : "rgba(240,246,252,0.28)";
         ctx.lineWidth = 1;
         if (ctx.stroke) ctx.stroke();
       }
@@ -2056,12 +2073,13 @@
         ctx.textAlign = "center";
         ctx.textBaseline = "top";
         const ctext = truncateTextWidth(ctx, String(node.label || ""), Math.max(40, radius * 2 + 8));
-        ctx.fillStyle = selectedGroup ? "#f0f6fc" : (VISUAL.nodeMuted || "#8b949e");
+        ctx.fillStyle = hovered ? VISUAL.nodeHover : (selectedGroup ? "#f0f6fc" : (VISUAL.nodeMuted || "#8b949e"));
         ctx.fillText(ctext, node.x, node.y + radius + 4);
         calls.labels += 1;
         const cw = ctx.measureText ? ctx.measureText(ctext).width : ctext.length * 6;
         if (view.groupLabelBoxes) view.groupLabelBoxes.push({ x: node.x - cw / 2 - 2, y: node.y + radius + 3, w: cw + 4, h: 14 });
       }
+      if (dim && "globalAlpha" in ctx) ctx.globalAlpha = 1;
       calls.nodes += 1;
     }
 
