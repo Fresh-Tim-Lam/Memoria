@@ -1,4 +1,4 @@
-# 背景栈视图设计（Background Stack）
+﻿# 背景栈视图设计（Background Stack）
 
 > 状态：**待多人研讨**（人提出，2026-11-06）；0.5 HOLD；未实现、未发布。
 > 替代：点击子图节点后“硬切换视图 + 返回按钮”的交互（task-389）。
@@ -213,7 +213,10 @@ force   = 1.0 / (1 + 0.75 * level)
   - 最终：`node-011 新联想知识点` 只通过一条 `extend` 关联边连到 `node-006`，并加入 `demo:L0_1` 组；进入 `L0_1` 子站可见，不再出现在 root。
   - 为了让 demo 组内被 root 预算 suppressed 的新成员可见：`_mlvm_demo_groups` 不再按 root `shown_ids` 过滤 demo 容器成员；`enterMultilevelGroup` 对子站成员强制 `presence=shown`。这是 demo 容器语义，不影响普通 S4 admission 规则。
   - `node-012..015`/`L0_NEW` 的上一版“全新建 leaf”数据已撤回，不保留在沙盒里。
-
-
-
-
+- 2026-11-15 新联想知识点自身子图（沙盒）：
+  - 需求：点击 `node-011 新联想知识点` 进入它自己的知识子图；它连接 2 个新知识点 + 1 个新簇节点。
+  - 数据：`node-012 联想子图知识点 A`（extend，同时作为返回桥）、`node-013 联想子图知识点 B`（reference）、新簇 `demo:L_ASSOC`。
+  - 实现：`enterMultilevelNode` 对 association leaf 只保留 target + bridge + target 直连/一跳节点；旧站其它 extend 邻居不再带入；bridge 优先取 target 的 outgoing extend 邻居，使 leaf 全为新建节点。
+  - `enterMultilevelGroup` 保留空容器子组（`container/empty_container`），否则空簇节点在 leaf 中消失。
+  - dev CDP：`node-011` leaf VM = `node-011/node-012/node-013`，groups=`demo:L_ASSOC`，可见 = 2 个新 KP + 簇 `L_ASSOC`；bridge=`node-012`。
+  - 截图：`artifacts/agent/verify/graph-prototype/new-association-leaf-2kp-cluster.png`。
