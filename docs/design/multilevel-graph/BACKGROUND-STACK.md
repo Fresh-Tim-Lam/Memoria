@@ -315,3 +315,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - 仅当一条边的两端节点 `layer=background` 时，alpha=0（无色透明）。
   - 任一端是前景节点：保留颜色（alpha=0.5），包括 ghost:A → 前景 target 的跨层虚线。
   - 实现：`_drawBackgroundEdges` 解析两端 scene node 并检查 `node.layer`，不再无条件 alpha=0。
+- 2026-11-15 关联导航能力恢复（按“已显示的关联边”判定）：
+  - 人：点击关联节点必须进入它的子图视图；这是关联关系。
+  - 判定：显式 `presentation.subgraph_nodes` **或** 当前图谱已显示的 `extend` 边且节点是**目标端**。源端/桥节点不导航，避免反复叠层。
+  - 实现：`multilevelVisibleAssociationTarget(nodeId)` 读取 `renderer._edgeList`，用 `multilevelEdgeEnds()` 解析 `extend|source|target`，仅当 `target === nodeId` 且 `presence === shown` 时返回 true。
+  - dev CDP：`新联想知识点` leaf 中点击 `node-012`（不在 subgraph_nodes，但边 `extend|node-011|node-012` 已显示）→ 进入 `联想子图知识点 A`。
