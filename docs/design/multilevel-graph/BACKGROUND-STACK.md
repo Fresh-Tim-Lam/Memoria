@@ -263,3 +263,7 @@ force   = 1.0 / (1 + 0.75 * level)
   - 原因 2：`update(viewState)` 的 `computeLayout` 仍把 focus 放回画布中心，覆盖了 snapshot 中父站节点位置。
   - 修复：`groupClick` 命中当前站 groupId 时同步 `backMultilevelView()`；`update` 在 `_syncScene` 前用 snapshot 坐标覆盖 layout positions。
   - dev CDP：L_ASSOC 自点击 50ms 内返回；leaf 返回前后位置 diff count=0/max=0。
+- 2026-11-15 簇节点样式收敛为两种：
+  - 常态：白色实心六边形。
+  - hover 或 selected：统一的白色实线空心六边形（深色内填充 + 白色实线外环 + 中性外圈），不再有蓝色虚线双环。
+  - 徽标在空心态用白底；非直连簇仍按 hover 规则变暗。
