@@ -288,3 +288,7 @@ force   = 1.0 / (1 + 0.75 * level)
 - 2026-11-15 关联导航的空心归属：
   - 人：关联情况的空心样式应该给“上一站”关联他的节点。
   - 实现：`enterMultilevelNode` 的 `hollowNodeId = isAssociationLeaf ? returnViaBridge : targetId`；联想 leaf 中桥节点（如 node-006）空心，target（如 node-011）正常亮。
+- 2026-11-15 返回后清除导航空心：
+  - 现象：从关联 leaf 点桥返回后，父站节点仍保持空心；原因是 `navHollow` 把 selected/selectedGroup 也算成空心，`backMultilevelView` 返回后又会 select 最高度节点。
+  - 修复：空心只来自 hovered 或 `_hollowNodeId`；selected/selectedGroup 不再触发行空；`applyMultilevelView({fromBack:true})` 将 hollowNodeId 清为 null。
+  - dev CDP：leaf hollow=node-006 → 点桥返回 L0_1：hollow=None、selected=node-001；悬停 node-001 仍空心。
