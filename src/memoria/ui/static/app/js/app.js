@@ -1771,18 +1771,9 @@ async function call(fn, ...args) {
     if (!host.querySelector(".graph-multilevel-toolbar")) {
       const toolbar = document.createElement("div");
       toolbar.className = "graph-multilevel-toolbar";
+      // 人 2026-11-15：维度选择不要了，大道至简；只保留全展开开关。
       toolbar.innerHTML =
-        `<label class="graph-multilevel-field"><span>${esc(T("graph.multilevel.filterLabel"))}</span>` +
-        `<select class="graph-multilevel-dimension" aria-label="${esc(T("graph.multilevel.filterLabel"))}">` +
-        `<option value="A">${esc(T("graph.multilevel.dimensionA"))}</option>` +
-        `<option value="H">${esc(T("graph.multilevel.dimensionH"))}</option></select></label>` +
         `<button type="button" class="graph-multilevel-expand -btn secondary -btn--sm">${esc(T("graph.multilevel.expandFull"))}</button>`;
-      toolbar.addEventListener("change", (e) => {
-        const sel = e.target.closest(".graph-multilevel-dimension");
-        if (!sel) return;
-        const nav = state.graphMultilevel?.nav;
-        if (nav) nav.dispatch("SELECT_DIMENSION", { dimension_id: sel.value });
-      });
       toolbar.addEventListener("click", (e) => {
         const btn = e.target.closest(".graph-multilevel-expand");
         const nav = state.graphMultilevel?.nav;
@@ -1812,8 +1803,6 @@ async function call(fn, ...args) {
     const host = $("#graph-2d-multilevel-root");
     if (!host) return;
     const nav = state.graphMultilevel?.nav;
-    const sel = host.querySelector(".graph-multilevel-dimension");
-    if (sel && nav?.getFrame?.()) sel.value = nav.getFrame().dimension || "A";
     const levelSel = host.querySelector(".graph-multilevel-level");
     if (levelSel && nav?.getFrame?.()) {
       const lv = nav.getFrame().level || "LL";
@@ -2295,7 +2284,11 @@ async function call(fn, ...args) {
         addLink(ln);
       }
     }
-    const nodes = fgIds.map((id) => byId.get(id));
+    const nodes = fgIds.map((id) => {
+      const n = byId.get(id);
+      // 进入节点子图谱后，前景节点必须 shown；根站预算可能把它们标成 suppressed。
+      return n ? { ...n, presence: "shown" } : n;
+    }).filter(Boolean);
     const visibleEdges = edges.filter((e) => {
       const ends = multilevelEdgeEnds(e);
       return ends && fgIds.includes(String(ends.source)) && fgIds.includes(String(ends.target));
@@ -2858,7 +2851,7 @@ async function call(fn, ...args) {
         // rev50：带 presentation-only `subgraph_nodes` 标记的 KP 单击 = 进入其节点子图谱（通用入口）
         const subgraphIds = (multilevelPresentation().subgraph_nodes || []).map(String);
         if (subgraphIds.includes(String(node_id))) {
-          if (drill && drill.stack.length >= 2) {
+          if (drill && drill.stack.length >= 1) {
             window.setTimeout(() => enterMultilevelNode(node_id), 140);
           }
         }

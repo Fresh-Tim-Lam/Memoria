@@ -201,6 +201,13 @@ force   = 1.0 / (1 + 0.75 * level)
     - 一跳 `node-006 → node-005`、`node-007 → node-005`；
     - 桥节点仍是 `node-001`。
   - dev CDP 结果：leaf VM = `node-010/node-001/node-006/node-007/node-008/node-005`，presentation groups = `[demo:L0_1_C2]`，可见节点含簇 `group:demo:L0_1_C2`。
+- 2026-11-15 第二个联想知识点（沙盒）：
+  - 新建 `node-011` 第二个联想知识点、`node-012..015` 新建知识点 A–D，以及新簇 `demo:L0_NEW`；`node-011` 走 `extend` 到 `node-012`（新桥节点）。
+  - 进入 `node-011` 的 leaf 后：VM = `node-011..015`，全部为新建节点；可见节点 = 新建 A–D + 簇 `L0_NEW`，**没有上一站旧节点**；桥节点 `node-012` 为新建节点，点击返回 + 打开知识点窗口。
+  - 根站默认预算只显示 10 个 KP，新建节点会被标 suppressed；demo 验证路径：先点「Expand all」再点 `第二个联想知识点`。
+- 2026-11-15 UI 简化：
+  - 人：「这个不要了，大道至简」——移除多层次工具栏的维度选择器（Association A / Hierarchy H），只保留「Expand all」。
+  - `ensureMultilevelChrome` 不再渲染 `.graph-multilevel-dimension`，`syncMultilevelChrome` 不再同步其值；`SELECT_DIMENSION` 的底层导航能力保留但不再有该 UI 入口。
 
 
 
