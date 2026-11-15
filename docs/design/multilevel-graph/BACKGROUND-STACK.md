@@ -240,3 +240,7 @@ force   = 1.0 / (1 + 0.75 * level)
   - 实现：`multilevelHasAssociationEdge(nodeId, entry)` 扫描当前/根 payload 的 extend 边；`nodeClick` 在 legacy `subgraph_nodes` 之外，对所有 association 连接节点调用 `enterMultilevelNode`。
   - 空子图仍按既有设计保留上一站 bridge：target + bridge；bridge 点击返回 + 打开知识点窗口。
   - dev CDP：leaf 中点击 `node-012` → stack 增加 `联想子图知识点 A`，VM=`node-012/node-011`，bridge=`node-011`；点击 bridge 返回 `新联想知识点`。
+- 2026-11-15 空簇也必须可进入：
+  - 人：簇节点也是，哪怕里面什么都没有，也得进入；这是封装好的行为，不是按涂改指引打补丁。
+  - 实现：`enterMultilevelGroup` 去掉 `nodes.length === 0` 的早退；空簇生成 `empty-cluster:<group_id>` 的 cluster 占位节点（kind=cluster、role=member、member_count=0），进入后至少显示簇自己，面包屑可返回。
+  - dev CDP：从 `新联想知识点` leaf 点击 `L_ASSOC` → stack 增加 `L_ASSOC`，VM/visible = `empty-cluster:demo:L_ASSOC`。
