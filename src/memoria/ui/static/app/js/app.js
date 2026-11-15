@@ -2956,6 +2956,14 @@ async function call(fn, ...args) {
       // task-389：group 单击 = 进入子图视图（不是原位展开）
       state.graphMultilevel.mounted.renderer.on("groupClick", ({ group_id }) => {
         if (!group_id) return;
+        // 2026-11-15（人）：已在该簇自己的站内，点击该簇立即返回上一站；
+        // 不要先 selectGroup（蓝色双环）等 160ms 再返回，否则看起来像闪一下。
+        const drillNow = state.graphMultilevel?.drill;
+        const curNow = drillNow?.stack?.[drillNow.stack.length - 1];
+        if (curNow && String(curNow.groupId || "") === String(group_id)) {
+          backMultilevelView();
+          return;
+        }
         // 点击瞬间先切成样式 B，再进入子图；让“点击 → 进入”有可见的状态变化
         state.graphMultilevel.mounted.renderer.selectGroup?.(group_id);
         window.setTimeout(() => enterMultilevelGroup(group_id), 160);

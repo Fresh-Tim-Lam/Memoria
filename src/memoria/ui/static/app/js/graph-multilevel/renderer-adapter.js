@@ -1322,6 +1322,14 @@
           }
         )
         : computeLayout({ nodes: model.nodes, edges: model.edges }, seed, width, height, keep, this._degreeInfo, this._focusNodeId);
+      // 返回现场时 snapshot 位置是权威；computeLayout 会把 focus 拉回画布中心，必须覆盖回来。
+      if (viewState && Array.isArray(viewState.positions)) {
+        const snapshotPositions = new Map(viewState.positions);
+        for (const id of layout.positions.keys()) {
+          const p = snapshotPositions.get(id);
+          if (p) layout.positions.set(id, { ...p });
+        }
+      }
       this._layoutFocusId = this._focusNodeId;
       this._applyLayout(layout, model);
       this._syncGroups();
