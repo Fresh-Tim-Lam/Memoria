@@ -220,3 +220,8 @@ force   = 1.0 / (1 + 0.75 * level)
   - `enterMultilevelGroup` 保留空容器子组（`container/empty_container`），否则空簇节点在 leaf 中消失。
   - dev CDP：`node-011` leaf VM = `node-011/node-012/node-013`，groups=`demo:L_ASSOC`，可见 = 2 个新 KP + 簇 `L_ASSOC`；bridge=`node-012`。
   - 截图：`artifacts/agent/verify/graph-prototype/new-association-leaf-2kp-cluster.png`。
+- 2026-11-15 新联想知识点：本站只显示节点本身：
+  - 人：L0_1 这一站只可以显示 `新联想知识点`，不要显示它连的 2 个 KP/簇；那些属于它自己的子图。
+  - 数据：`node-012/013` 从 `demo:L0_1` 成员中移出，`demo:L_ASSOC` 不再作为 L0_1 子组；它们只存在于根 payload。
+  - 实现：`enterMultilevelNode` 构建 leaf 时合并**根 payload 的全量节点/组/连线**，因此 L0_1 本地 VM 不显示这些深层内容，点进 node-011 后仍能拿到。
+  - dev CDP：L0_1 可见 = 旧节点 + `node-011`（无 012/013/L_ASSOC）；leaf = `node-011/node-012/node-013` + `L_ASSOC`。
