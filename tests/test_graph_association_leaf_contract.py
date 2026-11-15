@@ -32,7 +32,8 @@ def test_bridge_node_click_returns_before_file_preview() -> None:
     bridge_pos = src.index("curEntry.returnViaBridge")
     preview_pos = src.index("openGraphEditorJumpPreview(node_id);", bridge_pos)
     assert bridge_pos < preview_pos
-    assert "backMultilevelView();" in src[bridge_pos:preview_pos]
+    assert "backMultilevelView({" in src[bridge_pos:preview_pos]
+    assert "anchorNodeId: node_id" in src[bridge_pos:preview_pos]
 
 
 def test_dimension_selector_removed_from_multilevel_toolbar() -> None:
@@ -40,3 +41,4 @@ def test_dimension_selector_removed_from_multilevel_toolbar() -> None:
     src = _src()
     assert 'class="graph-multilevel-dimension"' not in src
     assert 'class="graph-multilevel-expand' in src
+

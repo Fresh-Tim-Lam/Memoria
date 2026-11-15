@@ -686,6 +686,7 @@
       this._forceHold = false;
       this._hoverId = null;
       this._hollowNodeId = null;
+      this._navAnchorId = null;
       this._fadeFrame = null;
       this._fadeStart = 0;
       this._fadeDuration = 0;
@@ -1287,6 +1288,7 @@
       this._syncGroups();
       // 唯一位置写入点：frame layout → RenderScene 节点（新节点取布局坐标，老节点保位）
       this._syncScene(layout);
+      if (opts.anchor) this.setNavigationAnchor(opts.anchor);
       // task-391：无 rAF 环境（测试/降级）用 RenderScene.relax 做确定性 warmup
       if (!this._animateForce) {
         this._scene.relax(layout.links, FORCE.ticks, {
@@ -1363,6 +1365,7 @@
           if (sn && p) { sn.x = Number(p.x); sn.y = Number(p.y); }
         }
       }
+      if (opts.anchor) this.setNavigationAnchor(opts.anchor);
       if (relayout && !this._animateForce) {
         this._scene.relax(layout.links, FORCE.ticks, {
           width, height, focusId: this._focusNodeId, pinFocusCenter: true, pinned: layout.pinned, smoothFocus: true,
@@ -1989,6 +1992,28 @@
       this._hollowNodeId = nodeId == null ? null : String(nodeId);
       if (this._ctx) this._draw();
       return this._hollowNodeId;
+    }
+
+    /**
+     * 2026-11-15（人）：导航时被点击的节点在视图中的位置不变，其他节点自由排布。
+     * 锚点直接 pin 在 RenderNode 上；同一时间只保留一个导航锚点。
+     */
+    setNavigationAnchor(anchor) {
+      const id = anchor && anchor.id != null ? String(anchor.id) : "";
+      if (this._navAnchorId && this._navAnchorId !== id) {
+        const old = this._scene.get(this._navAnchorId);
+        if (old) old.release();
+        this._navAnchorId = null;
+      }
+      if (!id) return null;
+      const node = this._scene.get(id);
+      if (!node) return null;
+      const x = Number(anchor.x);
+      const y = Number(anchor.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      node.pin({ x, y });
+      this._navAnchorId = id;
+      return { id, x: node.x, y: node.y };
     }
 
     /** 搜索定位/正文链接 hover 的高亮（Presentation 瞬态；不进 VM）。 */

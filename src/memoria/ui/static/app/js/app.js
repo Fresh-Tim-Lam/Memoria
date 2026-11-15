@@ -2020,12 +2020,13 @@ async function call(fn, ...args) {
       mounted.renderer.update(entry.vm, {
         positions: opts.positions || undefined,
         relayout: true,
+        anchor: opts.anchor || null,
       });
     } else if (entry.snapshot && typeof mounted.renderer.update === "function") {
       // 其他保持位场景（如恢复指定深度）仍走快照。
-      mounted.renderer.update(entry.vm, { viewState: entry.snapshot });
+      mounted.renderer.update(entry.vm, { viewState: entry.snapshot, anchor: opts.anchor || null });
     } else {
-      mounted.renderer.render(host, entry.vm, { viewState: entry.snapshot || null });
+      mounted.renderer.render(host, entry.vm, { viewState: entry.snapshot || null, anchor: opts.anchor || null });
     }
     // task-391 rev29 C：先挂上一站背景快照（若有），再设入口幽灵；返回上一站时快照为空 ⇒ 清除。
     // rev50：节点子图谱支持多级背景层（L0_1 站 depth1 + 根站 depth2）；无 layers 时回退单层。
@@ -2043,6 +2044,8 @@ async function call(fn, ...args) {
     if (entry.snapshot && !opts.fromBack) mounted.renderer.restoreViewState(entry.snapshot);
     // 返回后不保留上一站的导航空心；空心只表示“刚刚导航到达这里”。
     mounted.renderer.setHollowNode?.(opts.fromBack ? null : (entry.hollowNodeId || null));
+    // 导航点击的节点钉在它离开时的视图位置，其他节点由力自由排布。
+    mounted.renderer.setNavigationAnchor?.(opts.anchor || null);
     renderMultilevelDrillbar();
     return true;
   }
@@ -2176,7 +2179,7 @@ async function call(fn, ...args) {
       y: ghostAnchor.y,
       radius: Math.min(26, Math.max(12, 10 + 2 * Math.log2(ghostMemberCount + 1))),
       label: title,
-      targetId: multilevelHighestDegreeNode(childVm, childPresentation),
+      targetId: childFocusId,
     } : null;
     const nextEntry = {
       vm: childVm,
@@ -2193,13 +2196,18 @@ async function call(fn, ...args) {
       // 点击簇产生导航：空簇 station 中显示的就是这个簇节点本身，保持空心。
       hollowNodeId: emptyGroup ? `group:${String(groupId)}` : null,
       crossEdges: crossEdges.length,
-      focusNodeId: multilevelHighestDegreeNode(childVm, childPresentation),
+      focusNodeId: childFocusId,
       originNodeId: mounted.renderer._selectedId || null,
       // 返回时这一个节点以它离开画布时的位置作为力初值（不是整站 snapshot 还原）。
       returnSeed,
     };
+    // 点击的簇节点留在原视图位置；子图入口节点钉在那里，其他节点自由排布。
+    const anchorId = emptyGroup ? originSceneId : childFocusId;
+    const anchor = originSceneNode && anchorId
+      ? { id: String(anchorId), x: originSceneNode.x, y: originSceneNode.y }
+      : null;
     drill.stack.push(nextEntry);
-    applyMultilevelView(nextEntry);
+    applyMultilevelView(nextEntry, { anchor });
     if (enterFrame) mounted.renderer.fadeOutFrame?.(enterFrame, 180);
     return true;
   }
@@ -2442,12 +2450,15 @@ async function call(fn, ...args) {
       backgroundLayers,
       returnViaBridge,
     };
+    const anchor = targetSceneNode
+      ? { id: String(targetId), x: targetSceneNode.x, y: targetSceneNode.y }
+      : null;
     drill.stack.push(nextEntry);
-    applyMultilevelView(nextEntry);
+    applyMultilevelView(nextEntry, { anchor });
     return true;
   }
 
-  function backMultilevelView() {
+  function backMultilevelView(opts = {}) {
     const drill = state.graphMultilevel?.drill;
     if (!drill || drill.stack.length <= 1) return false;
     const childSelected = state.graphMultilevel?.mounted?.renderer?._selectedId || null;
@@ -2456,13 +2467,20 @@ async function call(fn, ...args) {
     const frame = renderer?.captureFrame?.();
     const bgPositions = renderer?.getBackgroundPositions?.();
     const childEntry = drill.stack[drill.stack.length - 1];
+    const anchorId = opts.anchorNodeId != null
+      ? String(opts.anchorNodeId)
+      : (childEntry?.returnViaBridge || childSelected || null);
+    const anchorNode = anchorId ? renderer?._scene?.get?.(String(anchorId)) : null;
+    const anchor = anchorNode
+      ? { id: String(anchorId), x: anchorNode.x, y: anchorNode.y }
+      : null;
     const seedPositions = new Map(bgPositions || []);
     for (const [id, pos] of Object.entries(childEntry?.returnSeed || {})) {
       if (pos) seedPositions.set(String(id), { x: Number(pos.x), y: Number(pos.y) });
     }
     drill.stack.pop();
     const parent = drill.stack[drill.stack.length - 1];
-    applyMultilevelView(parent, { fromBack: true, positions: seedPositions });
+    applyMultilevelView(parent, { fromBack: true, positions: seedPositions, anchor });
     if (frame) renderer?.fadeOutFrame?.(frame, 180);
     const ids = new Set((parent.vm.nodes || []).map((n) => String(n.id)));
     let target = childSelected && ids.has(String(childSelected)) ? String(childSelected) : null;
@@ -2950,7 +2968,7 @@ async function call(fn, ...args) {
         const curEntry = drill?.stack?.[drill.stack.length - 1];
         if (curEntry && curEntry.returnViaBridge
           && String(curEntry.returnViaBridge) === String(node_id)) {
-          backMultilevelView();
+          backMultilevelView({ anchorNodeId: node_id });
           // 人 2026-11-15：桥节点不仅返回上一站，还要弹出该知识点的窗口。
           openGraphEditorJumpPreview(node_id);
           return;
@@ -2974,7 +2992,7 @@ async function call(fn, ...args) {
         const drillNow = state.graphMultilevel?.drill;
         const curNow = drillNow?.stack?.[drillNow.stack.length - 1];
         if (curNow && String(curNow.groupId || "") === String(group_id)) {
-          backMultilevelView();
+          backMultilevelView({ anchorNodeId: `group:${String(group_id)}` });
           return;
         }
         // 点击瞬间先切成样式 B，再进入子图；让“点击 → 进入”有可见的状态变化
