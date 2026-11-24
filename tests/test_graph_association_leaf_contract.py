@@ -53,3 +53,11 @@ def test_navigation_requires_real_subgraph_and_blocks_reentry() -> None:
     assert "component.size > 1" in src
     assert "curEntry.originNodeId != null" in src
 
+
+def test_current_station_members_do_not_navigate_again() -> None:
+    """2026-11-24：本站成员节点不能借自己再跳一个子图。"""
+    src = _src()
+    assert "memberOfCurrentStation" in src
+    assert "!memberOfCurrentStation" in src
+    assert "currentGroupId" in src
+

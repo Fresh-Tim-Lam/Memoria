@@ -49,6 +49,56 @@ class UIAPI:
     def frameless(self) -> bool:
         return bool(self._host and self._host.frameless)
 
+    def dev_annotation_write(self, items: list[dict] | None) -> dict:
+        """开发批注板：把当前批次完整写入 KB 的 .memoria/dev-annotations.jsonl。"""
+        import json as _json
+        import os as _os
+        from pathlib import Path as _Path
+
+        if _os.environ.get("MEMORIA_MODE") != "dev":
+            return {"status": "ok", "written": 0, "reason": "not-dev"}
+        kb = self.kb_path
+        if not kb:
+            return {"status": "ok", "written": 0, "reason": "no-kb"}
+        path = _Path(kb) / ".memoria" / "dev-annotations.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = items if isinstance(items, list) else []
+        body = "".join(
+            _json.dumps(row, ensure_ascii=False, default=str) + "\n"
+            for row in rows
+            if isinstance(row, dict)
+        )
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(body, encoding="utf-8")
+        tmp.replace(path)
+        return {"status": "ok", "written": len(rows), "path": str(path)}
+
+    def dev_annotation_load(self) -> list[dict]:
+        """开发批注板：读取后端批注；文件不存在或不可读时返回空列表。"""
+        import json as _json
+        import os as _os
+        from pathlib import Path as _Path
+
+        if _os.environ.get("MEMORIA_MODE") != "dev":
+            return []
+        kb = self.kb_path
+        if not kb:
+            return []
+        path = _Path(kb) / ".memoria" / "dev-annotations.jsonl"
+        if not path.is_file():
+            return []
+        out: list[dict] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = _json.loads(line)
+            except Exception:
+                continue
+            if isinstance(row, dict):
+                out.append(row)
+        return out
+
     def select_directory(self) -> str:
         if self._host is None:
             return ""

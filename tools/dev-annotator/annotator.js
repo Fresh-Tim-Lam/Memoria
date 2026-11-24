@@ -77,7 +77,7 @@
         <b>批注板 <span id="count">0</span></b>
         <button id="toggle" class="primary">开始点选</button>
         <button id="traj">轨迹记录</button>
-        <button id="export">导出 JSONL</button>
+        <button id="listbtn">列表</button>
         <button id="close" title="关闭">×</button>
       </div>
       <div class="exportbox" id="exportbox">
@@ -102,7 +102,7 @@
           <button id="delete" class="danger">删除</button>
           <button id="save" class="primary">保存</button>
         </div>
-        <div class="hint">Alt+Shift+A 点选；Alt+Shift+T 轨迹（连续点击多个点后按「完成轨迹」）；Esc 取消。点选和轨迹共用同一个批注列表。</div>
+        <div class="hint">Alt+Shift+A 点选；Alt+Shift+T 轨迹。批注自动写入后端 .memoria/dev-annotations.jsonl；「列表」查看所有批注。</div>
         <div class="list" id="list"></div>
       </div>
     </div>
@@ -257,7 +257,30 @@
     const r = el.getBoundingClientRect();
     Object.assign(outline.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
   }
-  function persist() { localStorage.setItem(KEY, JSON.stringify(state.items)); }
+  // 批注写入后端（KB/.memoria/dev-annotations.jsonl），不再依赖手动导出。
+  function backendApi() {
+    return (globalThis.MemoriaBridge && globalThis.MemoriaBridge.api && globalThis.MemoriaBridge.api())
+      || (globalThis.pywebview && globalThis.pywebview.api)
+      || null;
+  }
+  function persist() {
+    localStorage.setItem(KEY, JSON.stringify(state.items));
+    const a = backendApi();
+    if (a && typeof a.dev_annotation_write === 'function') {
+      Promise.resolve(a.dev_annotation_write(state.items)).catch(() => {});
+    }
+  }
+  async function loadBackendAnnotations() {
+    const a = backendApi();
+    if (!a || typeof a.dev_annotation_load !== 'function') return;
+    try {
+      const rows = await a.dev_annotation_load();
+      if (Array.isArray(rows) && rows.length) {
+        state.items = rows.map((x) => ({ ...x, type: x.type || 'point' }));
+        renderList();
+      }
+    } catch (_) { /* 后端不可用时继续用 localStorage */ }
+  }
   function renderCount() { $('#count').textContent = String(state.items.length); }
   function renderList() {
     $('#list').innerHTML = state.items.map((a, i) => {
@@ -520,6 +543,7 @@
   });
   renderList();
   updateModeButtons();
+  loadBackendAnnotations();
   window.__MEMORIA_ANNOTATOR__ = {
     toggle: () => setMode(state.mode === 'point' ? 'off' : 'point'),
     toggleTrajectory: () => { if (state.mode === 'trajectory') finishTrajectory(); else startTrajectory(); },

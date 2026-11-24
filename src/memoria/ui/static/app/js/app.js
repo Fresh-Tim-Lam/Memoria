@@ -3141,8 +3141,17 @@ async function call(fn, ...args) {
         const sameAsCurrentOrigin = !!curEntry && curEntry.originNodeId != null
           && String(curEntry.originNodeId) === String(node_id);
         const sameComponent = !!curEntry?.componentKey && curEntry.componentKey === componentKey;
+        // 当前簇站里的成员节点属于本站内容，不应“借它”再跳一个子图。
+        const currentGroupId = curEntry?.groupId != null ? String(curEntry.groupId) : "";
+        const groupPool = [
+          ...(curEntry?.presentation?.groups || []),
+          ...(state.graphMultilevel?.payload?.presentation?.groups || []),
+        ];
+        const memberOfCurrentStation = !!currentGroupId && groupPool.some((g) =>
+          String(g?.group_id || "") === currentGroupId
+          && (g.member_ids || []).map(String).includes(String(node_id)));
         const wantsSubgraph = (subgraphIds.includes(String(node_id)) || component.size > 1)
-          && !sameAsCurrentOrigin && !sameComponent;
+          && !sameAsCurrentOrigin && !sameComponent && !memberOfCurrentStation;
         if (wantsSubgraph) {
           if (drill && drill.stack.length >= 1) {
             window.setTimeout(() => enterMultilevelNode(node_id), 140);
