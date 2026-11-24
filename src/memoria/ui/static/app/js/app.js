@@ -2391,6 +2391,61 @@ async function call(fn, ...args) {
     return true;
   }
 
+  /**
+   * task-391 rev52：**方向性单一判据**——extend 关联边只有 target（被挂接进来的一跳）
+   * 才是 association one-hop；source 只是原生节点向外挂接，不改变其本站成员身份。
+   * 点击导航既判据与 enterMultilevelNode 组装 leaf 都必须用这一个函数。
+   */
+  function multilevelIsAssociationOneHop(nodeId, edgePool) {
+    const id = String(nodeId);
+    for (const e of edgePool || []) {
+      if (String(e?.type || "") !== "extend") continue;
+      const ends = multilevelEdgeEnds(e);
+      if (ends && String(ends.target) === id) return true;
+    }
+    return false;
+  }
+
+  /**
+   * task-391 rev52：判断节点是否是“当前站原生成员”（不依赖 groupId：根站/LL 也要能识别）。
+   * 依据 presentation groups 的 member_ids 与 parent 层级：
+   * - 有 groupId（簇子站）：属于该组或其后代组的成员；
+   * - 无 groupId（根站/LL 等）：属于任一 presentation 分组的成员即原生后代（节点属于该站内容）。
+   */
+  function multilevelIsNativeStationMember(nodeId, entry, presentation) {
+    const id = String(nodeId);
+    const groupId = entry?.groupId != null ? String(entry.groupId) : "";
+    const groups = [
+      ...(entry?.presentation?.groups || []),
+      ...(presentation?.groups || []),
+    ];
+    const seen = new Set();
+    const byId = new Map();
+    for (const g of groups) {
+      const gid = String(g?.group_id || "");
+      if (gid && !byId.has(gid)) byId.set(gid, g);
+    }
+    for (const g of groups) {
+      const gid = String(g?.group_id || "");
+      if (!gid || seen.has(gid)) continue;
+      seen.add(gid);
+      if (!(g.member_ids || []).map(String).includes(id)) continue;
+      if (!groupId) return true; // 根站/LL：任何 presentation 分组内成员都算本站原生内容
+      if (gid === groupId) return true;
+      // 当前组的下级组（parent_id 链）成员也属于本站
+      let cur = g;
+      let hops = 0;
+      while (cur && hops < 8) {
+        const pid = String(cur.parent_id || "");
+        if (!pid) break;
+        if (pid === groupId) return true;
+        cur = byId.get(pid) || null;
+        hops += 1;
+      }
+    }
+    return false;
+  }
+
   function enterMultilevelNode(nodeId) {
     const g = state.graphMultilevel;
     const mounted = g?.mounted;
@@ -2416,6 +2471,16 @@ async function call(fn, ...args) {
       ...(current.vm?.edges || []),
       ...(rootPayload.vm?.edges || []),
     ];
+    // rev52：方向性判据 + 原生成员守卫（防御性；nodeClick 已按同一判据 gate）。
+    // extend source 不改变成员身份：原生成员只有作为 association target 或有显式
+    // subgraph_nodes 入口时才允许进入子图；避免 node-006（006→011 的 source）被
+    // referenceComponent 等其它路径再次组装成 association leaf。
+    const isAssociationTarget = multilevelIsAssociationOneHop(targetId, rootEdgePool);
+    const isExplicitSubgraph = (current.presentation?.subgraph_nodes || []).map(String).includes(targetId);
+    const isNativeMember = multilevelIsNativeStationMember(
+      targetId, current, state.graphMultilevel?.payload?.presentation
+    );
+    if (isNativeMember && !isAssociationTarget && !isExplicitSubgraph) return false;
     const hasOutgoingExtend = rootEdgePool.some((e) => {
       if (String(e?.type) !== "extend") return false;
       const ends = multilevelEdgeEnds(e);
@@ -2454,7 +2519,10 @@ async function call(fn, ...args) {
     }
     let fgIds = [targetId, ...neighborIds].filter((id) => byId.has(id));
     const presentationLinks = [];
-    let presentationGroups = [];    const isAssociationLeaf = edges.length > 0 && neighborIds.size > 0;
+    let presentationGroups = [];
+    // rev52：只有存在 incoming extend（本节点是 target）才构成 association leaf；
+    // 仅作为 extend source 的原生节点（如 node-006）不得被组装成关联 leaf。
+    const isAssociationLeaf = incomingIds.length > 0;
     let bridgeId = null;
     if (isAssociationLeaf) {
       // 人 2026-11-15：联想 leaf 不只是一对节点；把当前站的直连 KP /
@@ -3141,35 +3209,21 @@ async function call(fn, ...args) {
         const sameAsCurrentOrigin = !!curEntry && curEntry.originNodeId != null
           && String(curEntry.originNodeId) === String(node_id);
         const sameComponent = !!curEntry?.componentKey && curEntry.componentKey === componentKey;
-        // 当前簇站里的成员节点属于本站内容，不应“借它”再跳一个子图。
-        const currentGroupId = curEntry?.groupId != null ? String(curEntry.groupId) : "";
-        const groupPool = [
-          ...(curEntry?.presentation?.groups || []),
-          ...(state.graphMultilevel?.payload?.presentation?.groups || []),
-        ];
-        const memberOfCurrentStation = !!currentGroupId && groupPool.some((g) =>
-          String(g?.group_id || "") === currentGroupId
-          && (g.member_ids || []).map(String).includes(String(node_id)));
+        // 当前站里的原生成员节点属于本站内容，不应“借它”再跳一个子图。
+        // rev52：不再只靠 groupId（根站 LL 没有 groupId 会漏判 node-006）；
+        // 统一用 presentation groups/member_ids + parent 层级判断原生成员。
+        const memberOfCurrentStation = multilevelIsNativeStationMember(
+          node_id, curEntry, state.graphMultilevel?.payload?.presentation
+        );
         // 但“成员”不等于“纯本站内容”：association（联想/关联）节点虽可能挂在当前组
-        // member_ids 里，它的 extend 关联边/显式子图入口说明它有自己的知识子图，
-        // 点击应导航过去（如 node-011：incoming extend 006→011、outgoing 011→012）。
-        // 只有既无 association 能力、也无显式子图入口的“纯成员”才阻断。
-        const hasAssociationCapability = (() => {
-          if (subgraphIds.includes(String(node_id))) return true;
-          const edgePool = [
+        // member_ids 里，它作为 extend **target**（被挂接进来的一跳）或显式子图入口说明
+        // 它有自己的知识子图，点击应导航。只有作为 extend **source** 的原生成员
+        // （如 node-006 的 006→011）不算 —— 方向性判据与 enterMultilevelNode 共用同一函数。
+        const hasAssociationCapability = subgraphIds.includes(String(node_id))
+          || multilevelIsAssociationOneHop(node_id, [
             ...(curEntry?.vm?.edges || []),
             ...(state.graphMultilevel?.payload?.vm?.edges || []),
-          ];
-          for (const e of edgePool) {
-            if (String(e?.type || "") !== "extend") continue;
-            const ends = multilevelEdgeEnds(e);
-            if (!ends) continue;
-            if (String(ends.source) === String(node_id) || String(ends.target) === String(node_id)) {
-              return true;
-            }
-          }
-          return false;
-        })();
+          ]);
         const pureStationMember = memberOfCurrentStation && !hasAssociationCapability;
         const wantsSubgraph = (subgraphIds.includes(String(node_id)) || component.size > 1)
           && !sameAsCurrentOrigin && !sameComponent && !pureStationMember;

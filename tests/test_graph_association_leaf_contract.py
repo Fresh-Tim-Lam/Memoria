@@ -21,7 +21,8 @@ def _src() -> str:
 
 def test_association_leaf_drops_background_ghost() -> None:
     src = _src()
-    assert "const isAssociationLeaf = edges.length > 0 && neighborIds.size > 0;" in src
+    # rev52：association leaf 只由 incoming extend（本节点是 target）成立
+    assert "const isAssociationLeaf = incomingIds.length > 0;" in src
     assert "returnViaBridge" in src
     assert "backgroundGhost = null; // 不保留上一站 L0_1 ghost" in src
 
@@ -55,26 +56,48 @@ def test_navigation_requires_real_subgraph_and_blocks_reentry() -> None:
 
 
 def test_current_station_members_do_not_navigate_again() -> None:
-    """2026-11-24：本站“纯成员”节点不能借自己再跳一个子图。
+    """2026-11-24：本站“原生成员”节点不能借自己再跳一个子图。
 
     - node-007 这类纯 L0_1 成员：无 association/subgraph 能力 ⇒ 阻断；
-    - node-011 这类 association 成员（incoming/outgoing extend）挂在 L0_1 member_ids
-      里也有自己的知识子图 ⇒ 必须允许点击导航；
+    - node-006 是原生成员、其 extend 边是 outgoing source（006→011）⇒ 不算
+      association one-hop，点击同样不导航（人 2026-11-24 批注 ann-mwue3mo6 的纠正）；
+    - node-011 作为 extend **target**（被挂接进来的一跳）或显式 subgraph 入口 ⇒ 允许导航；
+    - 根站 LL 没有 groupId，也必须能识别原生成员（node-006 在 LL 站同样不导航）；
     - 重复点同一节点仍不能叠层：sameAsCurrentOrigin / sameComponent 仍是前置条件。
     """
     src = _src()
     assert "memberOfCurrentStation" in src
-    assert "currentGroupId" in src
     # 守卫从“成员即阻断”细化为“纯成员且无 association/subgraph 能力才阻断”
     assert "hasAssociationCapability" in src
     assert "pureStationMember" in src
     assert "!pureStationMember" in src
     assert "!memberOfCurrentStation" not in src
-    # association 能力判据：显式子图入口 或 extend 关联边（incoming/outgoing）
+    # association 能力判据：显式子图入口 或 **作为 extend target**（不是 outgoing source）
     assert "subgraphIds.includes(String(node_id))" in src
-    assert 'String(e?.type || "") !== "extend"' in src
-    assert "String(ends.source) === String(node_id) || String(ends.target) === String(node_id)" in src
+    assert "multilevelIsAssociationOneHop" in src
+    # 成员身份不再只靠 groupId（根站 LL 无 groupId 也要识别原生成员）
+    assert "multilevelIsNativeStationMember" in src
+    assert "if (!groupId) return true;" in src
     # 重复点击同一节点不叠层
     assert "!sameAsCurrentOrigin" in src
     assert "!sameComponent" in src
+
+
+def test_association_direction_is_single_source_of_truth() -> None:
+    """rev52：extend 方向性判据单一化，nodeClick 与 enterMultilevelNode 共用。
+
+    - 只有 extend target 是 association one-hop；source 只是原生节点向外挂接；
+    - enterMultilevelNode 对原生成员有防御性守卫，且 isAssociationLeaf 仅由
+      incoming extend（incomingIds）成立，避免 006 从其它路径被组装成 association leaf。
+    """
+    src = _src()
+    assert "function multilevelIsAssociationOneHop" in src
+    assert "String(ends.target) === id" in src
+    assert "String(ends.source) === String(node_id)" not in src
+    # enterMultilevelNode：原生成员 + 非 association target + 非显式 subgraph ⇒ 不进入
+    assert "isAssociationTarget = multilevelIsAssociationOneHop(targetId, rootEdgePool)" in src
+    assert "isExplicitSubgraph" in src
+    assert "isNativeMember && !isAssociationTarget && !isExplicitSubgraph" in src
+    # 只有 incoming extend 才构成 association leaf
+    assert "const isAssociationLeaf = incomingIds.length > 0;" in src
 
