@@ -112,3 +112,21 @@ if (text.includes('"el"')) process.exit(2);
     assert data[1]["points"][0]["graph"]["node_id"] == "kp-2"
     assert "el" not in data[1]["points"][0]
     assert data[1]["points"][1]["selector"] == "#c"
+
+
+def test_list_button_toggles_panel_and_scrolls_list_safely() -> None:
+    """2026-11-24：列表按钮必须真的绑定、切换 panel.open，并安全滚动到列表。"""
+    src = ANNOTATOR.read_text(encoding="utf-8")
+    assert "function toggleListPanel()" in src
+    assert "panel.classList.contains('open')" in src
+    assert "panel.classList.add('open')" in src
+    assert "renderList();" in src
+    assert "list.scrollIntoView({ block: 'nearest', inline: 'nearest' })" in src
+    assert "panel.scrollTop = panel.scrollHeight" in src
+    assert "$('#listbtn').addEventListener('click'" in src
+    assert "e.preventDefault();" in src and "e.stopPropagation();" in src
+    # 列表按钮在 host 内，beginCapture 必须排除 host 路径
+    assert "e.composedPath().includes(host)" in src
+    # 列表展开不触碰保存路径；保存仍先剥离 el 再写后端
+    assert "dev_annotation_write(clean)" in src
+    assert "dev_annotation_write(state.items)" not in src

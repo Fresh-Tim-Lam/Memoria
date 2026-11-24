@@ -50,7 +50,7 @@ if (typeof module !== "undefined" && module.exports) {
   };
   const host = document.createElement('div');
   host.id = '__memoria_annotator_host__';
-  host.dataset.annotatorBuild = 'strip-el-v1';
+  host.dataset.annotatorBuild = 'strip-el-list-v1';
   host.style.all = 'initial';
   // 不能留在普通文档流里：否则 html 末尾会多一个行盒，点选面板一开整个应用会下移。
   host.style.position = 'fixed';
@@ -428,6 +428,29 @@ if (typeof module !== "undefined" && module.exports) {
     panel.classList.remove('open');
     showOutline(null);
   }
+  // 2026-11-24：listbtn 此前只有 DOM 没有 click 监听，点击无反应。
+  // 只切换 shadow 内 panel；按钮在 host 内，不会被 beginCapture 的点选 capture 拦住。
+  function toggleListPanel() {
+    if (panel.classList.contains('open')) {
+      closeEditor();
+      return;
+    }
+    if (!state.pending) {
+      $('#meta').textContent = '全部批注';
+      $('#selector').value = '';
+      $('#text').value = '';
+      $('#note').value = '';
+    }
+    panel.classList.add('open');
+    renderList();
+    const list = $('#list');
+    // WebView2/Chromium 正常支持；不支持时退化为 panel 内滚动，绝不阻断展开。
+    try {
+      list.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } catch (_) {
+      try { panel.scrollTop = panel.scrollHeight; } catch (_) { /* noop */ }
+    }
+  }
   function updateModeButtons() {
     const trajCount = (state.trajectory || []).length;
     $('#toggle').textContent = state.mode === 'point' ? '点选中…（Esc 退出）' : '开始点选';
@@ -573,6 +596,11 @@ if (typeof module !== "undefined" && module.exports) {
   window.addEventListener('resize', scheduleMarkers);
   $('#toggle').addEventListener('click', () => setMode(state.mode === 'point' ? 'off' : 'point'));
   $('#traj').addEventListener('click', () => { if (state.mode === 'trajectory') finishTrajectory(); else startTrajectory(); });
+  $('#listbtn').addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    toggleListPanel();
+  });
   $('#export')?.addEventListener('click', showExport);
   $('#copyexport').addEventListener('click', copyExport);
   $('#downloadexport').addEventListener('click', downloadExport);
