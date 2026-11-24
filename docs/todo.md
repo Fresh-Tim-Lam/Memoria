@@ -375,7 +375,7 @@
 > 待复现：同一段含公式的 Markdown，在编辑区与跳转小窗分别渲染，记录 DOM/公式排版差异；定位是否走了不同渲染管线。
 > 验收方向：跳转小窗与编辑区共用同一 Markdown/公式渲染管线，同一文档同一公式显示一致。
 
-> **设计**：Markdown 原生引用格式（如 `[text](url)` / `[[...]]` 等正文引用）的跳转没有被跳转小窗兜住。
+> **设计**：Markdown 原生引用格式（如 `[text](https://example.com)` / `[[...]]` 等正文引用）的跳转没有被跳转小窗兜住。
 > 待确认：哪些原生引用语法需要走小窗；是否覆盖内部文档链接、外部 URL、知识库锚点；点击后小窗与编辑器跳转的优先级。
 > 验收方向：正文原生引用点击统一进入跳转小窗（或按明确规则分流），不再绕过兜底逻辑。
 
@@ -397,3 +397,18 @@
 
 > **范围**：引用定位/列号计算、引用 payload、agent 上下文。当前未定位，不阻塞图谱工作。
 
+***
+
+## 26. 图谱-agent §13 裁决落地（R13-1..R13-4 五层修订；2026-11-24，待排期）
+
+> 📅 2026-11-24｜**状态：待排期（依赖 SE 定稿；未实现）**｜**只登记，不改产品代码/KB/正式设计正文**。
+> **来源**：人 2026-11-24 裁决 `docs/design/multilevel-graph/BACKGROUND-STACK.md §13.4`（R13-1..R13-4；sha256 `904ddf78…`）+ `artifacts/agent/graph-agent-intent-log.md` 记录 1（`ann-mwuc1h4c`；sha256 `b4dda679…`）。
+> **五层修订（均未实现，待 SE 定稿后走 S5/S3/S6/S7 修订/增补，不得静默改冻结稿）**：
+> ① **S5 点击语义**：增加 `CLICK_ASSOC_NODE → ASSOC_NAV`（事务化 push 子图站；纯成员 KP→编辑器不变）；
+> ② **S3/S6 呈现字段**：`membership=false` / `display_role=one_hop|association` / `subgraph_ref`；
+> ③ **S7/S9 agent 可见字段**：agent 面看到 `membership/association/子图引用`，不得把关联节点当成员；
+> ④ **UI 禁用态判据**：成员点击 vs association 点击分开；无子图→禁用+原因；多归属→显式选择；
+> ⑤ **数据 `memberships[]` 权威源**：先补数据/门禁（S10 范畴），缺数据禁用而非猜。
+> **开放项**：§13.6（禁用态视觉/文案、memberships 权威源、多关联入边、S5 修订编号/事件名）全部保留，交 SE/人裁。
+> 详情（五层台账 / 硬边界 / §13.5 验收映射 / 排期建议 / 证据 sha256）→ [todo/26-graph-agent-r13-landing.md](todo/26-graph-agent-r13-landing.md)。
+> **不新建实现任务**（按 Lead 指示）。
