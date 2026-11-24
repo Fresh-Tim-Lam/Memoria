@@ -2409,6 +2409,49 @@ async function call(fn, ...args) {
     return true;
   }
 
+  /**
+   * rev55：节点是否把 LL 作为显式目的地（人裁决：node-002 归属/目标是 LL 子图谱）。
+   * 判据：非显式 subgraph 节点、且不属于任何 presentation 分组（顶层 LL KP），
+   * 并确实出现在根 LL 站 VM 中。仅供 resolveDestination 作为显式 ll_subgraph 结果，
+   * 不用于 association 普通一跳（012/013 等显式 subgraph 仍走自身 leaf）。
+   */
+  function multilevelRootLLContains(nodeId, memberships, explicitSubgraph) {
+    const id = String(nodeId || "");
+    if (!id || explicitSubgraph) return false;
+    if ((memberships || []).length) return false;
+    const drill = state.graphMultilevel?.drill;
+    if (!drill || !drill.stack.length) return false;
+    const root = drill.stack[0];
+    return (root?.vm?.nodes || []).some((n) => String(n?.id) === id);
+  }
+
+  /** rev55：导航到已有 LL 祖先站（不新增第二份 LL）；聚焦目标节点并保留跳转小窗。 */
+  function enterMultilevelRootLL(nodeId) {
+    const g = state.graphMultilevel;
+    const mounted = g?.mounted;
+    const drill = ensureMultilevelDrill();
+    if (!mounted?.renderer || !drill || !drill.stack.length) return false;
+    const targetId = String(nodeId);
+    let idx = -1;
+    for (let i = 0; i < drill.stack.length; i += 1) {
+      const title = String(drill.stack[i]?.title || drill.stack[i]?.crumb || "");
+      if (i === 0 || /^LL$/i.test(title)) { idx = i; break; }
+    }
+    if (idx < 0) return false;
+    while (drill.stack.length - 1 > idx) drill.stack.pop();
+    const entry = drill.stack[drill.stack.length - 1];
+    entry.focusNodeId = targetId;
+    applyMultilevelView(entry);
+    mounted.setFocusNode?.(targetId);
+    mounted.renderer.setFocusNode?.(targetId);
+    mounted.renderer.selectNode?.(targetId);
+    updateMultilevelHint(targetId);
+    // rev55（人裁决）：点 node-002 导航到 LL 后仍必须显示跳转小窗；站切换会关闭旧小窗，
+    // 因此回到 LL 后按目标节点重新打开（内容/定位沿用现有 KP 点击行为）。
+    openGraphEditorJumpPreview(targetId);
+    return true;
+  }
+
   /** rev53：站点返回入口的唯一空心节点：bridge 优先于普通 hollowNodeId。 */
   function multilevelHollowFor(entry) {
     if (!entry) return null;
@@ -2475,6 +2518,11 @@ async function call(fn, ...args) {
     const owners = [...new Set((memberships || []).map(String).filter(Boolean))];
     const base = { id, dimension: dim, memberships: owners };
     if (!id) return { ...base, destination: "blocked", reason: "no_node" };
+    // rev55（人裁决）：某些节点的归属/目标是 LL 子图谱（如 node-002），即使它有权威
+    // extend 入边也不得按普通 association leaf 处理；LL 目的地是显式解析结果。
+    if (node?.ll_subgraph) {
+      return { ...base, destination: "ll_subgraph", role: "member", targetDepth: 0 };
+    }
     if (owners.length > 1) return { ...base, destination: "blocked", reason: "multi_membership" };
     if (incomingEdge) {
       return { ...base, destination: "association_leaf", role: "one_hop", edge: incomingEdge };
@@ -2522,12 +2570,20 @@ async function call(fn, ...args) {
       targetId, current, state.graphMultilevel?.payload?.presentation
     );
     const destination = multilevelResolveDestination(
-      { ...(byId.get(targetId) || { id: targetId }), explicit_subgraph: isExplicitSubgraph },
+      {
+        ...(byId.get(targetId) || { id: targetId }),
+        explicit_subgraph: isExplicitSubgraph,
+        ll_subgraph: multilevelRootLLContains(targetId, memberships, isExplicitSubgraph),
+      },
       incomingEdge,
       current.vm?.dimension_id || rootPayload.vm?.dimension_id,
       memberships
     );
     if (destination.destination === "blocked") return false;
+    // rev55：LL 目的地 = 回到/聚焦已有 LL 祖先站（reuse_ancestor），绝不新增第二份 LL。
+    if (destination.destination === "ll_subgraph") {
+      return enterMultilevelRootLL(targetId);
+    }
     // 从 association leaf（有 returnViaBridge）继续深入时：子站也以父站焦点节点作为
     // 唯一 bridge_return 返回入口（bridge 与 ghost/background 互斥）。
     const forceBridgeReturn = !!(current.returnViaBridge
@@ -2673,7 +2729,12 @@ async function call(fn, ...args) {
       const ends = multilevelEdgeEnds(e);
       return ends && fgIds.includes(String(ends.source)) && fgIds.includes(String(ends.target));
     }).map((e) => ({ ...e, presence: "shown" }));
-    if (!nodes.length || (!visibleEdges.length && !presentationLinks.length)) return false;
+    // rev55：显式 subgraph 节点可以自身承载导航（如 node-010 无数据边），
+    // 允许“单节点 leaf”成立；普通无内容站点仍拒绝。
+    const explicitSelfLeaf = destination.destination === "association_leaf";
+    if (!nodes.length || (!visibleEdges.length && !presentationLinks.length && !explicitSelfLeaf)) {
+      return false;
+    }
     const curNames = current.presentation?.names || {};
     const names = {};
     const degrees = {};
@@ -2694,6 +2755,19 @@ async function call(fn, ...args) {
     let returnViaBridge = null;
     let backgroundLayers = [];
     let backgroundGhost = current.backgroundGhost || null;
+    // rev55：返回入口不得悬空指向已删除/不在场的节点（node-001 已删除）；
+    // 若旧 ghost 目标不可达，则回退到当前站焦点节点，仍不可用则清空（UI back/drillbar 兜底）。
+    if (backgroundGhost && backgroundGhost.targetId != null) {
+      const tid = String(backgroundGhost.targetId);
+      const reachable = byId.has(tid)
+        && ((current.vm?.nodes || []).some((n) => String(n?.id) === tid)
+          || fgIds.includes(tid));
+      if (!reachable) {
+        const fallback = current.focusNodeId != null && byId.has(String(current.focusNodeId))
+          ? String(current.focusNodeId) : null;
+        backgroundGhost = fallback ? { ...backgroundGhost, targetId: fallback } : null;
+      }
+    }
     if (isAssociationLeaf) {
       returnViaBridge = bridgeId;
       backgroundGhost = null; // 不保留上一站 L0_1 ghost
@@ -3275,7 +3349,11 @@ async function call(fn, ...args) {
           node_id, curEntry, rootPayload.presentation
         );
         const destination = multilevelResolveDestination(
-          { ...nodeRecord, explicit_subgraph: subgraphIds.includes(String(node_id)) },
+          {
+            ...nodeRecord,
+            explicit_subgraph: subgraphIds.includes(String(node_id)),
+            ll_subgraph: multilevelRootLLContains(node_id, memberships, subgraphIds.includes(String(node_id))),
+          },
           incomingEdge,
           curEntry?.vm?.dimension_id || rootPayload.vm?.dimension_id,
           memberships
