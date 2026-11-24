@@ -2566,21 +2566,58 @@ async function call(fn, ...args) {
       } else continue;
       edges.push(e);
     }
+    const allEdgePool = [];
+    const seenAllEdges = new Set();
+    for (const e of edgePool) {
+      const key = String(e?.id || "");
+      if (key) {
+        if (seenAllEdges.has(key)) continue;
+        seenAllEdges.add(key);
+      }
+      allEdgePool.push(e);
+    }
     let fgIds = [targetId, ...neighborIds].filter((id) => byId.has(id));
     const presentationLinks = [];
     let presentationGroups = [];
-    // rev53：incoming extend（本节点是 target）或从 leaf 继续深入的链式返回才构成
+    // rev54：incoming extend（本节点是 target）或从 leaf 继续深入的链式返回才构成
     // association leaf；仅作为 extend source 的原生节点（如 node-006）不构成。
     const isAssociationLeaf = incomingIds.length > 0 || forceBridgeReturn;
     let bridgeId = null;
     if (isAssociationLeaf) {
-      // 人 2026-11-15：联想 leaf 不只是一对节点；把当前站的直连 KP /
-      // 簇节点（presentation-only demo links）和一跳邻居也带进来。
-      const groupPool = [
-        ...(current.presentation?.groups || []),
-        ...(rootPayload.presentation?.groups || []),
-      ];
-      const curGroups = new Map(groupPool.map((gr) => [String(gr.group_id || ""), gr]));
+      bridgeId = (forceBridgeReturn ? String(current.focusNodeId) : null)
+        || incomingIds.find((id) => byId.has(id))
+        || [...neighborIds].find((id) => String(id) === String(current.focusNodeId))
+        || outgoingIds.find((id) => byId.has(id))
+        || [...neighborIds][0] || null;
+      // rev54：前景准入收编为单一规则（与 resolveDestination 同源）：
+      //   {target} ∪ {唯一 bridge_return} ∪ {权威 VM 边 + dimension + memberships 准入的一跳}
+      // presentation link / demo-groups.links 只对已准入节点做布局/视觉，不新增成员或分组。
+      const admitted = new Set([targetId]);
+      if (bridgeId && byId.has(String(bridgeId))) admitted.add(String(bridgeId));
+      const dimension = current.vm?.dimension_id || rootPayload.vm?.dimension_id || null;
+      const admitOneHop = (otherRaw, edge) => {
+        const other = String(otherRaw || "");
+        if (!other || other === targetId || admitted.has(other) || !byId.has(other)) return false;
+        // R13-4：group: 目标只有在目标节点自身 memberships 内、且导航是 hierarchy/structure/
+        // 容器下钻时才准入；association_leaf 一律拒绝 group 目标。
+        // （L_ASSOC 是 presentation-only 上一站结构容器，不是 013 成员。）
+        if (other.startsWith("group:")) return false;
+        const edgeDim = edge?.dimension_id != null ? String(edge.dimension_id) : "";
+        if (edgeDim && dimension && edgeDim !== String(dimension)) return false;
+        admitted.add(other);
+        return true;
+      };
+      for (const e of allEdgePool) {
+        const type = String(e?.type || "");
+        if (type !== "extend" && type !== "reference" && type !== "contain") continue;
+        const ends = multilevelEdgeEnds(e);
+        if (!ends) continue;
+        const s = String(ends.source);
+        const t = String(ends.target);
+        if (s !== targetId && t !== targetId) continue;
+        admitOneHop(s === targetId ? t : s, e);
+      }
+      fgIds = [...admitted].filter((id) => byId.has(id));
       const linkPool = [
         ...(current.presentation?.links || []),
         ...(rootPayload.presentation?.links || []),
@@ -2594,67 +2631,36 @@ async function call(fn, ...args) {
         curLinks.push(ln);
       }
       const seenLinks = new Set();
-      const allowed = new Set([targetId]);
-      // 人 2026-11-15：必须保留“上一站桥接他的节点”，所以优先取 incoming extend 邻居；
-      // 不能为了全新建节点把上一站桥删掉。
-      bridgeId = (forceBridgeReturn ? String(current.focusNodeId) : null)
-        || incomingIds.find((id) => byId.has(id))
-        || [...neighborIds].find((id) => String(id) === String(current.focusNodeId))
-        || outgoingIds.find((id) => byId.has(id))
-        || [...neighborIds][0] || null;
-      if (bridgeId) allowed.add(String(bridgeId));
-      // 本节点自己指向的 extend 邻居属于本子图，保留为直连节点。
-      for (const id of outgoingIds) {
-        if (id !== bridgeId && byId.has(id)) {
-          allowed.add(String(id));
-          if (!fgIds.includes(id)) fgIds.push(id);
-        }
-      }
-      // 旧站的其它 extend 邻居不进入本 leaf；bridge 只能出现一次（一个角色）。
-      fgIds = [...new Set(fgIds.filter((id) => allowed.has(String(id))))];
-      const addOther = (rawId) => {
-        const other = String(rawId || "");
-        if (!other) return null;
-        if (other.startsWith("group:")) {
-          const gr = curGroups.get(other.slice("group:".length));
-          if (gr && !presentationGroups.some((x) => String(x.group_id) === String(gr.group_id))) {
-            presentationGroups.push(gr);
-            // 簇节点需要其成员进入 VM，渲染器才会把成员折叠成组节点。
-            for (const mid of (gr.member_ids || [])) {
-              const id = String(mid);
-              if (byId.has(id) && !fgIds.includes(id)) fgIds.push(id);
-            }
-          }
-          return null;
-        }
-        if (byId.has(other) && !fgIds.includes(other)) {
-          fgIds.push(other);
-          allowed.add(other);
-        }
-        return other;
-      };
-      const addLink = (ln) => {
-        const key = `${ln.source}|${ln.target}|${ln.kind || ""}`;
+      const directIds = new Set();
+      const addVisualLink = (ln) => {
+        const s = String(ln?.source || "");
+        const t = String(ln?.target || "");
+        if (!admitted.has(s) || !admitted.has(t)) return;
+        const key = `${s}|${t}|${ln?.kind || ""}`;
         if (seenLinks.has(key)) return;
         seenLinks.add(key);
         presentationLinks.push(ln);
       };
-      // ① 直连 target 的 presentation link（KP 或簇节点）
-      const directIds = new Set();
+      // ① presentation link 仅作已准入节点间的布局/视觉提示；不新增 fgIds / presentationGroups。
       for (const ln of curLinks) {
-        const s = String(ln.source || ""), t = String(ln.target || "");
+        const s = String(ln.source || "");
+        const t = String(ln.target || "");
         if (s !== targetId && t !== targetId) continue;
-        const other = addOther(s === targetId ? t : s);
-        if (other) directIds.add(other);
-        addLink(ln);
+        if (!admitted.has(s) || !admitted.has(t)) continue;
+        addVisualLink(ln);
+        const other = s === targetId ? t : s;
+        if (other !== String(bridgeId || "")) directIds.add(other);
       }
-      // ② 一跳：从直连的新 KP 再沿 presentation link 带一跳；桥/旧邻居不参与扩展。
+      // ② 一跳扩展前先从种子剔除 bridge（及 bridge_return 节点）：bridge 只承担返回入口，
+      // 不得作为 presentation 扩展种子（原实现与“桥不参与扩展”注释相反，已修正）。
+      directIds.delete(String(bridgeId || ""));
       for (const ln of curLinks) {
-        const s = String(ln.source || ""), t = String(ln.target || "");
+        const s = String(ln.source || "");
+        const t = String(ln.target || "");
         if (!directIds.has(s) && !directIds.has(t)) continue;
-        addOther(directIds.has(s) ? t : s);
-        addLink(ln);
+        addVisualLink(ln);
       }
+      fgIds = [...new Set(fgIds.map(String))];
     }
     const nodes = fgIds.map((id) => {
       const n = byId.get(id);
@@ -2663,16 +2669,6 @@ async function call(fn, ...args) {
     }).filter(Boolean);
     // rev53：leaf/节点子图的前景边不只 extend——target 与 bridge 之间可能是 reference
     // （如 011→013），必须保留真实数据边，否则 013 站只有节点没有边。
-    const allEdgePool = [];
-    const seenAllEdges = new Set();
-    for (const e of edgePool) {
-      const key = String(e?.id || "");
-      if (key) {
-        if (seenAllEdges.has(key)) continue;
-        seenAllEdges.add(key);
-      }
-      allEdgePool.push(e);
-    }
     const visibleEdges = allEdgePool.filter((e) => {
       const ends = multilevelEdgeEnds(e);
       return ends && fgIds.includes(String(ends.source)) && fgIds.includes(String(ends.target));
@@ -2688,13 +2684,6 @@ async function call(fn, ...args) {
     const files = {};
     const curFiles = current.presentation?.files || {};
     for (const id of fgIds) if (curFiles[id]) files[id] = String(curFiles[id]);
-    if (isAssociationLeaf && bridgeId) {
-      // 桥节点必须可见，不能被它所在的折叠分组吞掉；否则“返回上一站”入口消失。
-      presentationGroups = presentationGroups.filter((g) =>
-        !(g.member_ids || []).map(String).includes(String(bridgeId)));
-      // bridge 是返回入口，不得同时作为普通成员重复注入 fgIds。
-      fgIds = [...new Set(fgIds.map(String))];
-    }
     const presentation = {
       degrees, files, names, groups: presentationGroups, links: presentationLinks,
       subgraph_nodes: (current.presentation?.subgraph_nodes || []).slice(),

@@ -127,3 +127,27 @@ def test_single_return_entry_roles_and_bridge_exclusivity() -> None:
     assert "roles: multilevelRolesForEntry(entry, roleIds)" in src
     # bridge 只出现一次：fgIds 去重
     assert "fgIds = [...new Set(fgIds.map(String))];" in src
+
+def test_leaf_foreground_admission_rejects_presentation_group_targets() -> None:
+    """rev54（ann-mwuflzxq）：013 站不得再出现 L_ASSOC 补丁叠加。
+
+    - 前景准入单一规则：{target} ∪ {唯一 bridge_return} ∪ {权威边+dimension+memberships 准入的一跳}；
+    - presentation link / demo-groups.links 只对已准入节点做布局/视觉，不得新增 fgIds/presentationGroups；
+    - association_leaf 一律拒绝 group: 目标（L_ASSOC 是 presentation-only 上一站结构容器）；
+    - 步骤②一跳扩展前从 directIds 剔除 bridge（bridge 只承担返回入口，不作种子）。
+    """
+    src = _src()
+    # 单一前景准入 + 权威边一跳
+    assert "const admitted = new Set([targetId]);" in src
+    assert "const admitOneHop = (otherRaw, edge) => {" in src
+    assert "admitOneHop(s === targetId ? t : s, e);" in src
+    assert "if (other.startsWith(\"group:\")) return false;" in src
+    # presentation link 只做视觉：不新增成员/分组
+    assert "const addVisualLink = (ln) => {" in src
+    assert "presentationGroups.push" not in src
+    assert "fgIds.push(other)" not in src
+    # 步骤②：bridge 必须先从种子剔除
+    assert 'directIds.delete(String(bridgeId || ""));' in src
+    delete_pos = src.index('directIds.delete(String(bridgeId || ""));')
+    step2_pos = src.index("for (const ln of curLinks)", delete_pos)
+    assert delete_pos < step2_pos, "directIds.delete(bridge) 必须在步骤②一跳扩展之前"
