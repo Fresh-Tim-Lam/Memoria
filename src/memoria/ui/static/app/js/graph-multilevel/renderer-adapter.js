@@ -2314,10 +2314,12 @@
      *
      * VM 数据边才是类型与方向的唯一权威：
      * - 能匹配到 VM 数据边（端点无序对）⇒ 不画 presentation 线，交给数据边 drawDirectedEdge；
-     * - 匹配不到 VM 数据边 ⇒ 不绘制（避免无箭头裸线 / 双权威 / 假方向）；
-     * - presentation 的 kind 不再覆盖 VM edge type，也不参与语义绘制。
+     * - 未匹配 VM 且 kind=structure/container 的 group↔KP / KP↔group 关系 ⇒ 只画中性蓝实线结构提示
+     *   （无箭头，不是语义边，不进 _edgeList）；这是 LL/L0_1 折叠组仍可读所必需。
+     * - 其它未匹配 presentation link ⇒ 不绘制，避免无箭头裸线 / 双权威 / 假方向；
+     * - presentation 的 kind 不覆盖 VM edge type，也不参与语义绘制。
      * 返回值保留为“已解析的 presentation layout hints 数”（既有 UI 诊断/回归依赖），
-     * 实际裸线绘制数固定 0（`_presentationLinkBareDraws`）。
+     * 语义裸线绘制数固定 0（`_presentationLinkBareDraws`）。
      */
     _drawPresentationLinks(ctx) {
       const links = this._presentation && Array.isArray(this._presentation.links)
@@ -2326,6 +2328,7 @@
       this._presentationLinkMatchedVm = 0;
       this._presentationLinkUnmatched = 0;
       this._presentationLinkBareDraws = 0;
+      this._presentationHintDraws = 0;
       if (!links.length) return 0;
       const vmPairs = new Map();
       for (const edge of this._edgeList || []) {
@@ -2334,6 +2337,13 @@
         const a = String(ends.source), b = String(ends.target);
         vmPairs.set(a < b ? `${a}|${b}` : `${b}|${a}`, edge);
       }
+      const isGroupNode = (node) => !!node && (
+        String(node.id || "").startsWith("group:")
+        || node.kind === "group" || node.drawKind === "group"
+      );
+      const isKpNode = (node) => !!node && (node.kind === "kp" || node.drawKind === "kp");
+      const drawnHintPairs = new Set();
+      ctx.save?.();
       for (const link of links) {
         if (!link) continue;
         const source = this._scene.get(String(link.source || link.source_id || ""));
@@ -2342,12 +2352,31 @@
         this._presentationLinkHints += 1;
         const a = String(source.id), b = String(target.id);
         const key = a < b ? `${a}|${b}` : `${b}|${a}`;
-        if (vmPairs.has(key)) this._presentationLinkMatchedVm += 1;
-        else this._presentationLinkUnmatched += 1;
-        // 永不画 presentation 裸线：匹配 VM ⇒ 由数据边画；未匹配 ⇒ 不画。
+        if (vmPairs.has(key)) {
+          this._presentationLinkMatchedVm += 1;
+          // 数据边唯一权威：匹配 VM 时绝不另画 presentation 线。
+          continue;
+        }
+        this._presentationLinkUnmatched += 1;
+        const kind = String(link.kind || "structure").toLowerCase();
+        if (kind !== "structure" && kind !== "container") continue;
+        // group 相关结构提示：group↔KP / KP↔group / group↔group（LL 折叠层容器链）
+        const groupRelation = isGroupNode(source) || isGroupNode(target);
+        if (!groupRelation) continue;
+        if (drawnHintPairs.has(key)) continue;
+        drawnHintPairs.add(key);
+        // 结构提示线：中性蓝实线、无箭头；不是语义边，不进入 _edgeList/统计。
+        ctx.strokeStyle = "rgba(88,166,255,0.55)";
+        ctx.lineWidth = 1.2;
+        if (ctx.setLineDash) ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(source.x, source.y);
+        ctx.lineTo(target.x, target.y);
+        ctx.stroke();
+        this._presentationHintDraws += 1;
       }
-      // 保留旧诊断口径（hints 数），同时明确裸线为 0；不触碰 calls.edges/VM edge stats。
-      void ctx;
+      ctx.restore?.();
+      // 语义裸线始终 0；返回值保留旧诊断口径（layout hints 数）。
       return this._presentationLinkHints;
     }
 
@@ -2628,6 +2657,7 @@
         presentationLinkMatchedVm: this._presentationLinkMatchedVm || 0,
         presentationLinkUnmatched: this._presentationLinkUnmatched || 0,
         presentationLinkBareDraws: this._presentationLinkBareDraws || 0,
+        presentationHintDraws: this._presentationHintDraws || 0,
         groupLabelCount: (this._groupLabelBoxes || []).length,
         labelLayout: this._labelLayout ? {
           visibleCount: this._labelLayout.visibleCount,

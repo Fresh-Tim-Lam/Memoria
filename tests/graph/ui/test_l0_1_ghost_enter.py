@@ -168,22 +168,29 @@ def _presentation_link_body() -> str:
     return src[start:end]
 
 
-def test_presentation_links_are_layout_hints_not_painted_edges() -> None:
-    """graph-agent-intent2：presentation links 只作布局提示，绝不能画无箭头裸线。
+def test_presentation_links_are_layout_hints_not_semantic_edges() -> None:
+    """graph-agent-intent2：presentation links 只作布局提示，不能画语义裸线。
 
     VM 数据边是类型/方向唯一权威；匹配到 VM 边 ⇒ 只由 drawDirectedEdge 画；
-    匹配不到 VM 边 ⇒ 不画。presentation 的 kind 不得覆盖 VM edge type。
+    未匹配且 kind=structure/container 的 group↔KP 才允许画中性蓝实线结构提示；
+    结构提示无箭头、不进 _edgeList，kind 不得覆盖 VM edge type。
     """
     body = _presentation_link_body()
-    for forbidden in ("ctx.moveTo", "ctx.lineTo", "ctx.stroke(", "strokeStyle", "setLineDash"):
-        assert forbidden not in body, f"presentation link 仍在绘制：{forbidden}"
+    assert "vmPairs.has(key)" in body and "continue;" in body
+    assert 'kind !== "structure"' in body and 'kind !== "container"' in body
+    assert "isGroupNode" in body and "isKpNode" in body
+    assert "groupRelation" in body
+    assert "rgba(88,166,255,0.55)" in body
+    assert "ctx.setLineDash([])" in body
+    assert "ctx.moveTo" in body and "ctx.lineTo" in body and "ctx.stroke()" in body
     assert "EDGE_COLORS" not in body
     assert "const type = kind" not in body
+    assert "EDGE_DASH" not in body
+    assert "presentationLinkBareDraws" in body
+    assert "presentationHintDraws" in body
+    assert "presentationLinkMatchedVm" in body
     assert "_edgeList" in body
     assert "vmPairs.set" in body
-    assert "presentationLinkMatchedVm" in body
-    assert "presentationLinkBareDraws" in body
-    assert "永不画 presentation 裸线" in body
 
 
 def test_vm_data_edges_remain_the_only_directed_semantic_edges() -> None:

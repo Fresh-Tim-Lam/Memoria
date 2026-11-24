@@ -1874,6 +1874,12 @@ async function call(fn, ...args) {
       focus: () => {},
       __graphNodeId: id,
     };
+    // rev56：首次打开时 get_ui_settings 可能尚未返回（异步 prefs 等待会让小窗延后/丢失，
+    // 真机 L0_1 回归表现为点击后 #link-panel 始终未创建）。先给默认 prefs，保证面板同步落地；
+    // 已缓存的用户 prefs 不受影响。
+    if (!state.linkPanelPrefs) {
+      state.linkPanelPrefs = { x: null, y: null, w: null, h: null, mode: "preview", pinned: false };
+    }
     showLinkPanel(anchor, name, [{
       requested_id: id,
       kp_id: id,
@@ -2809,6 +2815,12 @@ async function call(fn, ...args) {
       : null;
     drill.stack.push(nextEntry);
     applyMultilevelView(nextEntry, { anchor });
+    // rev56（L0_1 真机回归）：点击节点进入自身 leaf 后必须保证跳转小窗可见。
+    // 点击时的 showLinkPanel 是异步的（先读 prefs），站切换/重渲染可能让该面板最终未落地；
+    // 进入 leaf 成功后按目标节点重新打开（内容/定位沿用现有 KP 点击行为）。
+    if (destination.destination === "association_leaf") {
+      openGraphEditorJumpPreview(targetId);
+    }
     return true;
   }
 

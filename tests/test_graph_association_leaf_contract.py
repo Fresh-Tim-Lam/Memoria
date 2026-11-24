@@ -177,3 +177,16 @@ def test_ll_destination_and_self_leaf_navigation() -> None:
     # 返回入口不得悬空到已删节点
     assert "if (backgroundGhost && backgroundGhost.targetId != null) {" in src
     assert "const reachable = byId.has(tid)" in src
+
+def test_leaf_entry_ensures_link_panel_visible() -> None:
+    """rev56（L0_1 真机回归）：进入节点自身 leaf 后小窗必须真实创建。
+
+    根因：`openGraphEditorJumpPreview` 依赖 `showLinkPanel` 的异步 prefs
+    （`get_ui_settings`）；首次打开时该 await 可能未返回，站切换后 #link-panel 始终未创建。
+    修法：入口先给默认 prefs 保证面板同步落地，并在进入 leaf 成功后按目标节点重新打开。
+    """
+    src = _src()
+    assert "if (!state.linkPanelPrefs) {" in src
+    assert 'state.linkPanelPrefs = { x: null, y: null, w: null, h: null, mode: "preview", pinned: false };' in src
+    assert 'if (destination.destination === "association_leaf") {' in src
+    assert "openGraphEditorJumpPreview(targetId);" in src
