@@ -7,9 +7,12 @@ outline append 到 `document.body` ⇒ 样式不生效，hover 时变成普通�
 
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 
-ANNOTATOR = Path(__file__).resolve().parents[1] / "tools" / "dev-annotator" / "annotator.js"
+ROOT = Path(__file__).resolve().parents[1]
+ANNOTATOR = ROOT / "tools" / "dev-annotator" / "annotator.js"
 
 
 def test_outline_lives_in_shadow_root_not_body() -> None:
@@ -62,3 +65,50 @@ def test_trajectory_annotations_share_the_point_list() -> None:
     assert "Alt+Shift+T" in src
     assert "轨迹（${points.length} 点）" in src
     assert "marker.traj" in src
+
+
+def test_save_strips_el_before_bridge_and_never_aborts_ui() -> None:
+    src = ANNOTATOR.read_text(encoding="utf-8")
+    assert "function stripAnnotatorEls(" in src
+    assert "if (key === \"el\") continue;" in src
+    assert "dev_annotation_write(clean)" in src
+    assert "dev_annotation_write(state.items)" not in src
+    # 同步 bridge 抛错 / Promise reject 都必须被吞掉（仅 warn）
+    assert "backend annotation write failed" in src
+    assert "backend annotation write rejected" in src
+    # persist 失败也必须执行 closeEditor + renderList
+    save = src.index("function save()")
+    save_end = src.index("function removeItem", save)
+    body = src[save:save_end]
+    assert "try {" in body and "persist();" in body
+    assert "closeEditor();" in body and "renderList();" in body
+
+
+def test_strip_annotator_els_runtime_removes_dom_and_trajectory_points() -> None:
+    """行为验证：直接 require annotator.js 的纯函数，确认 el 被递归剥离。"""
+    script = """
+const { stripAnnotatorEls } = require(%s);
+function El() {}
+if (typeof Element === 'undefined') global.Element = El;
+const el = new El();
+const items = [
+  { id: 'p', selector: '#a', el, rect: { left: 1 }, graph: { node_id: 'kp-1' } },
+  { id: 't', type: 'trajectory', points: [
+      { selector: '#b', el, graph: { node_id: 'kp-2' } },
+      { selector: '#c', graph: null }
+  ] }
+];
+const clean = stripAnnotatorEls(items);
+const text = JSON.stringify(clean);
+process.stdout.write(text);
+if (text.includes('"el"')) process.exit(2);
+""" % json.dumps(str(ANNOTATOR))
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert data[0]["selector"] == "#a" and data[0]["graph"]["node_id"] == "kp-1"
+    assert "el" not in data[0]
+    assert data[1]["points"][0]["selector"] == "#b"
+    assert data[1]["points"][0]["graph"]["node_id"] == "kp-2"
+    assert "el" not in data[1]["points"][0]
+    assert data[1]["points"][1]["selector"] == "#c"

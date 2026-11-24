@@ -1,7 +1,35 @@
 // Dev-only click annotation board for Memoria.
 // Injected through WebView2 CDP; not part of the product build.
 // Multi-annotation: every saved annotation gets a numbered marker and an editable row.
+
+// 2026-11-24：pywebview 的 JS bridge 只能同步序列化 JSON。
+// pending/points 里的 `el: DOM Element` 会导致 dev_annotation_write 抛错；
+// 写后端/localStorage 前必须递归剥掉所有 `el`（含 trajectory.points[].el）。
+function stripAnnotatorEls(value, seen) {
+  if (value == null || typeof value !== "object") return value;
+  if (typeof Element !== "undefined" && value instanceof Element) return undefined;
+  const visited = seen || new WeakSet();
+  if (visited.has(value)) return undefined;
+  visited.add(value);
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => stripAnnotatorEls(item, visited))
+      .filter((item) => item !== undefined);
+  }
+  const out = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (key === "el") continue;
+    const clean = stripAnnotatorEls(child, visited);
+    if (clean !== undefined) out[key] = clean;
+  }
+  return out;
+}
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { stripAnnotatorEls };
+}
+
 (() => {
+  if (typeof document === "undefined") return;
   if (window.__MEMORIA_ANNOTATOR__ && !window.__MEMORIA_ANNOTATOR_FORCE__) {
     window.__MEMORIA_ANNOTATOR__.ensureMounted?.();
     return;
@@ -22,6 +50,7 @@
   };
   const host = document.createElement('div');
   host.id = '__memoria_annotator_host__';
+  host.dataset.annotatorBuild = 'strip-el-v1';
   host.style.all = 'initial';
   // 不能留在普通文档流里：否则 html 末尾会多一个行盒，点选面板一开整个应用会下移。
   host.style.position = 'fixed';
@@ -264,10 +293,24 @@
       || null;
   }
   function persist() {
-    localStorage.setItem(KEY, JSON.stringify(state.items));
+    // 先做本地保存：只写可 JSON 序列化字段，避免 DOM Element 进入 localStorage。
+    let clean = [];
+    try {
+      clean = stripAnnotatorEls(state.items);
+      localStorage.setItem(KEY, JSON.stringify(clean));
+    } catch (err) {
+      console.warn('[annotator] local persist failed', err);
+    }
+    // 再写后端：任何 bridge/RPC 同步抛错或 Promise reject 都不得阻断保存 UI。
     const a = backendApi();
     if (a && typeof a.dev_annotation_write === 'function') {
-      Promise.resolve(a.dev_annotation_write(state.items)).catch(() => {});
+      try {
+        Promise.resolve(a.dev_annotation_write(clean)).catch((err) => {
+          console.warn('[annotator] backend annotation write rejected', err);
+        });
+      } catch (err) {
+        console.warn('[annotator] backend annotation write failed', err);
+      }
     }
   }
   async function loadBackendAnnotations() {
@@ -465,7 +508,12 @@
     };
     const idx = state.items.findIndex((x) => String(x.id) === String(rec.id));
     if (idx >= 0) state.items[idx] = rec; else state.items.push(rec);
-    persist();
+    try {
+      persist();
+    } catch (err) {
+      // 后端/序列化异常绝不能阻断 editor 关闭与列表刷新。
+      console.warn('[annotator] persist failed; keep local save path', err);
+    }
     closeEditor();
     renderList();
   }
@@ -525,7 +573,7 @@
   window.addEventListener('resize', scheduleMarkers);
   $('#toggle').addEventListener('click', () => setMode(state.mode === 'point' ? 'off' : 'point'));
   $('#traj').addEventListener('click', () => { if (state.mode === 'trajectory') finishTrajectory(); else startTrajectory(); });
-  $('#export').addEventListener('click', showExport);
+  $('#export')?.addEventListener('click', showExport);
   $('#copyexport').addEventListener('click', copyExport);
   $('#downloadexport').addEventListener('click', downloadExport);
   $('#closeexport').addEventListener('click', () => $('#exportbox').classList.remove('open'));
