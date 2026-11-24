@@ -9,9 +9,16 @@
   const KEY = 'memoria.dev.annotations.v1';
   const state = {
     active: false,
+    mode: 'off',            // off | point | trajectory
+    trajectory: null,       // 轨迹点数组；与点选批注共用同一个 items 列表
     pending: null,
     editingId: null,
-    items: (() => { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { return []; } })(),
+    items: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem(KEY) || '[]');
+        return Array.isArray(raw) ? raw.map((x) => ({ ...x, type: x.type || 'point' })) : [];
+      } catch { return []; }
+    })(),
   };
   const host = document.createElement('div');
   host.id = '__memoria_annotator_host__';
@@ -60,11 +67,16 @@
       .markers { position: fixed; inset: 0; pointer-events: none; z-index: 2147482998; }
       .marker { position: fixed; pointer-events: auto; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: #1f6feb; color: #fff; border: 1px solid #fff; font: 11px/16px system-ui, sans-serif; text-align: center; cursor: pointer; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
       .marker:hover { background: #388bfd; }
+      .marker.traj { background: #8250df; }
+      .marker.traj:hover { background: #9e6ade; }
+      .item .type { font-size: 10px; padding: 1px 5px; border-radius: 5px; background: #21262d; color: #79c0ff; margin-right: 6px; }
+      .item .type.traj { background: #2b1d4a; color: #d2a8ff; }
     </style>
     <div class="wrap">
       <div class="bar">
         <b>批注板 <span id="count">0</span></b>
         <button id="toggle" class="primary">开始点选</button>
+        <button id="traj">轨迹记录</button>
         <button id="export">导出 JSONL</button>
         <button id="close" title="关闭">×</button>
       </div>
@@ -90,7 +102,7 @@
           <button id="delete" class="danger">删除</button>
           <button id="save" class="primary">保存</button>
         </div>
-        <div class="hint">点选时按住 Alt 可复制元素选择器；Esc 取消当前点选。每个批注会生成一个编号标记。</div>
+        <div class="hint">Alt+Shift+A 点选；Alt+Shift+T 轨迹（连续点击多个点后按「完成轨迹」）；Esc 取消。点选和轨迹共用同一个批注列表。</div>
         <div class="list" id="list"></div>
       </div>
     </div>
@@ -248,13 +260,16 @@
   function persist() { localStorage.setItem(KEY, JSON.stringify(state.items)); }
   function renderCount() { $('#count').textContent = String(state.items.length); }
   function renderList() {
-    $('#list').innerHTML = state.items.map((a, i) => `
+    $('#list').innerHTML = state.items.map((a, i) => {
+      const traj = a.type === 'trajectory';
+      const label = traj ? `轨迹（${(a.points || []).length} 点）` : String(a.selector || '');
+      return `
       <div class="item" data-id="${esc(a.id)}">
-        <div class="k">#${i + 1} ${esc(a.selector).slice(0, 90)}</div>
+        <div class="k">#${i + 1} <span class="type${traj ? ' traj' : ''}">${traj ? '轨迹' : '点选'}</span>${esc(label).slice(0, 90)}</div>
         <div class="n">${esc(a.note || a.text || '').slice(0, 160)}</div>
         <div class="ops"><button data-act="edit" data-id="${esc(a.id)}">编辑</button><button data-act="del" data-id="${esc(a.id)}" class="danger">删除</button></div>
       </div>
-    `).join('') || '<div class="hint">还没有批注。</div>';
+    `; }).join('') || '<div class="hint">还没有批注。</div>';
     renderCount();
     renderMarkers();
   }
@@ -281,22 +296,35 @@
     markerRaf = 0;
     const layer = $('#markers');
     layer.innerHTML = '';
-    state.items.forEach((item, i) => {
-      const el = targetOf(item);
+    const addMarker = (anchor, label, cls, title, itemId) => {
+      const el = targetOf(anchor);
       if (!el) return;
       const r = el.getBoundingClientRect();
       if (!r.width && !r.height) return;
       const m = document.createElement('button');
-      m.className = 'marker';
-      m.textContent = String(i + 1);
-      m.title = item.graph
-        ? `${item.graph.node_id || 'canvas'}${item.graph.node_label ? ' · ' + item.graph.node_label : ''}\n${item.note || item.text || ''}`
-        : (item.note || item.text || item.selector || '');
-      const graphPos = graphMarkerPos(item);
+      m.className = `marker ${cls}`;
+      m.textContent = label;
+      m.title = title;
+      const graphPos = graphMarkerPos(anchor);
       m.style.left = (graphPos ? graphPos.left : Math.max(0, Math.min(window.innerWidth - 20, r.right - 9))) + 'px';
       m.style.top = (graphPos ? graphPos.top : Math.max(0, Math.min(window.innerHeight - 20, r.top - 9))) + 'px';
-      m.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); editItem(item.id); });
+      m.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); editItem(itemId); });
       layer.appendChild(m);
+    };
+    state.items.forEach((item, i) => {
+      const title = item.graph
+        ? `${item.graph.node_id || 'canvas'}${item.graph.node_label ? ' · ' + item.graph.node_label : ''}\n${item.note || item.text || ''}`
+        : (item.note || item.text || item.selector || '');
+      if (item.type === 'trajectory') {
+        (item.points || []).forEach((p, j) => {
+          const pt = p.graph
+            ? `${p.graph.node_id || 'canvas'}${p.graph.node_label ? ' · ' + p.graph.node_label : ''}`
+            : String(p.selector || '');
+          addMarker(p, `${i + 1}.${j + 1}`, 'traj', `轨迹 #${i + 1} · ${j + 1}\n${pt}\n${item.note || ''}`, item.id);
+        });
+        return;
+      }
+      addMarker(item, String(i + 1), '', title, item.id);
     });
   }
   function scheduleMarkers() {
@@ -321,7 +349,8 @@
     if (!item) return;
     state.editingId = item.id;
     state.pending = {
-      el: targetOf(item), selector: item.selector, text: item.text, note: item.note,
+      el: targetOf(item), type: item.type || 'point', points: item.points || null,
+      selector: item.selector, text: item.text, note: item.note,
       rect: item.rect, url: item.url, graph: item.graph || null,
     };
     openEditor(state.pending);
@@ -333,22 +362,66 @@
     panel.classList.remove('open');
     showOutline(null);
   }
-  function setActive(on) {
-    state.active = on;
-    $('#toggle').textContent = on ? '点选中…（Esc 退出）' : '开始点选';
-    $('#toggle').classList.toggle('primary', !on);
-    if (!on) showOutline(null);
+  function updateModeButtons() {
+    const trajCount = (state.trajectory || []).length;
+    $('#toggle').textContent = state.mode === 'point' ? '点选中…（Esc 退出）' : '开始点选';
+    $('#toggle').classList.toggle('primary', state.mode !== 'point');
+    $('#traj').textContent = state.mode === 'trajectory' ? `完成轨迹（${trajCount}）` : '轨迹记录';
+    $('#traj').classList.toggle('primary', state.mode === 'trajectory');
+  }
+  function setMode(mode) {
+    state.mode = mode;
+    state.active = mode !== 'off';
+    if (mode !== 'trajectory') state.trajectory = null;
+    updateModeButtons();
+    if (!state.active) showOutline(null);
+  }
+  function setActive(on) { setMode(on ? 'point' : 'off'); }
+  function startTrajectory() {
+    state.trajectory = [];
+    setMode('trajectory');
+  }
+  function finishTrajectory() {
+    const points = state.trajectory || [];
+    if (!points.length) { setMode('off'); return; }
+    const first = points[0];
+    state.editingId = null;
+    setMode('off');
+    state.pending = {
+      type: 'trajectory',
+      points,
+      el: targetOf(first),
+      selector: `轨迹（${points.length} 点）`,
+      text: '',
+      note: '',
+      rect: first.rect || null,
+      url: first.url || location.href,
+      graph: first.graph || null,
+    };
+    openEditor(state.pending);
   }
   function beginCapture(e) {
-    if (!state.active) return;
+    if (state.mode === 'off') return;
     const el = e.target;
     if (!el || e.composedPath().includes(host)) return;
     e.preventDefault();
     e.stopPropagation();
     state.editingId = null;
-    state.pending = { el, selector: selectorOf(el), text: (el.innerText || el.textContent || '').trim().slice(0, 500), rect: el.getBoundingClientRect().toJSON(), url: location.href, graph: graphCaptureAt(e) };
+    const point = {
+      el, selector: selectorOf(el), text: (el.innerText || el.textContent || '').trim().slice(0, 500),
+      rect: el.getBoundingClientRect().toJSON(), url: location.href, graph: graphCaptureAt(e),
+      tag: String(el.tagName || '').toLowerCase(),
+    };
+    if (state.mode === 'trajectory') {
+      if (!state.trajectory) state.trajectory = [];
+      state.trajectory.push(point);
+      updateModeButtons();
+      showOutline(el);
+      return;
+    }
+    state.pending = { type: 'point', points: null, ...point };
     openEditor(state.pending);
-    setActive(false);
+    setMode('off');
   }
   function save() {
     if (!state.pending) return;
@@ -356,6 +429,8 @@
       id: state.editingId || ('ann-' + Date.now().toString(36)),
       ts: new Date().toISOString(),
       url: state.pending.url || location.href,
+      type: state.pending.type === 'trajectory' ? 'trajectory' : 'point',
+      points: state.pending.type === 'trajectory' ? (state.pending.points || []) : null,
       selector: ($('#selector').value || state.pending.selector).trim(),
       tag: (state.pending.el || targetOf(state.pending))?.tagName?.toLowerCase() || '',
       text: ($('#text').value || '').trim(),
@@ -414,12 +489,17 @@
   document.addEventListener('click', beginCapture, true);
   document.addEventListener('mousemove', (e) => { if (state.active) showOutline(e.target); }, true);
   document.addEventListener('keydown', (e) => {
-    if (e.altKey && e.shiftKey && e.code === 'KeyA') { e.preventDefault(); setActive(!state.active); }
-    if (e.key === 'Escape') { setActive(false); closeEditor(); }
+    if (e.altKey && e.shiftKey && e.code === 'KeyA') { e.preventDefault(); setMode(state.mode === 'point' ? 'off' : 'point'); }
+    if (e.altKey && e.shiftKey && e.code === 'KeyT') {
+      e.preventDefault();
+      if (state.mode === 'trajectory') finishTrajectory(); else startTrajectory();
+    }
+    if (e.key === 'Escape') { setMode('off'); closeEditor(); }
   }, true);
   document.addEventListener('scroll', scheduleMarkers, true);
   window.addEventListener('resize', scheduleMarkers);
-  $('#toggle').addEventListener('click', () => setActive(!state.active));
+  $('#toggle').addEventListener('click', () => setMode(state.mode === 'point' ? 'off' : 'point'));
+  $('#traj').addEventListener('click', () => { if (state.mode === 'trajectory') finishTrajectory(); else startTrajectory(); });
   $('#export').addEventListener('click', showExport);
   $('#copyexport').addEventListener('click', copyExport);
   $('#downloadexport').addEventListener('click', downloadExport);
@@ -437,9 +517,10 @@
     else if (btn.dataset.act === 'del') removeItem(btn.dataset.id);
   });
   renderList();
-  setActive(false);
+  updateModeButtons();
   window.__MEMORIA_ANNOTATOR__ = {
-    toggle: () => setActive(!state.active),
+    toggle: () => setMode(state.mode === 'point' ? 'off' : 'point'),
+    toggleTrajectory: () => { if (state.mode === 'trajectory') finishTrajectory(); else startTrajectory(); },
     items: () => state.items.slice(),
     graphAt: graphCaptureAt,
     ensureMounted,

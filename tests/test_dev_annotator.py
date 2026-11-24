@@ -38,4 +38,18 @@ def test_graph_annotation_markers_follow_world_point() -> None:
     src = ANNOTATOR.read_text(encoding="utf-8")
     assert "function graphMarkerPos(item)" in src
     assert "renderer._worldToScreen(Number(g.world_point.x), Number(g.world_point.y))" in src
-    assert "const graphPos = graphMarkerPos(item);" in src
+    assert "const graphPos = graphMarkerPos(anchor);" in src
+
+
+def test_trajectory_annotations_share_the_point_list() -> None:
+    """2026-11-24：轨迹类型与点选类型共用同一个批注列表。"""
+    src = ANNOTATOR.read_text(encoding="utf-8")
+    assert "type: x.type || 'point'" in src
+    assert "mode: 'off'" in src
+    assert "function startTrajectory()" in src
+    assert "function finishTrajectory()" in src
+    assert "state.pending.type === 'trajectory' ? 'trajectory' : 'point'" in src
+    assert "points: state.pending.type === 'trajectory' ? (state.pending.points || []) : null" in src
+    assert "Alt+Shift+T" in src
+    assert "轨迹（${points.length} 点）" in src
+    assert "marker.traj" in src
