@@ -55,9 +55,26 @@ def test_navigation_requires_real_subgraph_and_blocks_reentry() -> None:
 
 
 def test_current_station_members_do_not_navigate_again() -> None:
-    """2026-11-24：本站成员节点不能借自己再跳一个子图。"""
+    """2026-11-24：本站“纯成员”节点不能借自己再跳一个子图。
+
+    - node-007 这类纯 L0_1 成员：无 association/subgraph 能力 ⇒ 阻断；
+    - node-011 这类 association 成员（incoming/outgoing extend）挂在 L0_1 member_ids
+      里也有自己的知识子图 ⇒ 必须允许点击导航；
+    - 重复点同一节点仍不能叠层：sameAsCurrentOrigin / sameComponent 仍是前置条件。
+    """
     src = _src()
     assert "memberOfCurrentStation" in src
-    assert "!memberOfCurrentStation" in src
     assert "currentGroupId" in src
+    # 守卫从“成员即阻断”细化为“纯成员且无 association/subgraph 能力才阻断”
+    assert "hasAssociationCapability" in src
+    assert "pureStationMember" in src
+    assert "!pureStationMember" in src
+    assert "!memberOfCurrentStation" not in src
+    # association 能力判据：显式子图入口 或 extend 关联边（incoming/outgoing）
+    assert "subgraphIds.includes(String(node_id))" in src
+    assert 'String(e?.type || "") !== "extend"' in src
+    assert "String(ends.source) === String(node_id) || String(ends.target) === String(node_id)" in src
+    # 重复点击同一节点不叠层
+    assert "!sameAsCurrentOrigin" in src
+    assert "!sameComponent" in src
 

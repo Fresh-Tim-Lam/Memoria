@@ -3150,8 +3150,29 @@ async function call(fn, ...args) {
         const memberOfCurrentStation = !!currentGroupId && groupPool.some((g) =>
           String(g?.group_id || "") === currentGroupId
           && (g.member_ids || []).map(String).includes(String(node_id)));
+        // 但“成员”不等于“纯本站内容”：association（联想/关联）节点虽可能挂在当前组
+        // member_ids 里，它的 extend 关联边/显式子图入口说明它有自己的知识子图，
+        // 点击应导航过去（如 node-011：incoming extend 006→011、outgoing 011→012）。
+        // 只有既无 association 能力、也无显式子图入口的“纯成员”才阻断。
+        const hasAssociationCapability = (() => {
+          if (subgraphIds.includes(String(node_id))) return true;
+          const edgePool = [
+            ...(curEntry?.vm?.edges || []),
+            ...(state.graphMultilevel?.payload?.vm?.edges || []),
+          ];
+          for (const e of edgePool) {
+            if (String(e?.type || "") !== "extend") continue;
+            const ends = multilevelEdgeEnds(e);
+            if (!ends) continue;
+            if (String(ends.source) === String(node_id) || String(ends.target) === String(node_id)) {
+              return true;
+            }
+          }
+          return false;
+        })();
+        const pureStationMember = memberOfCurrentStation && !hasAssociationCapability;
         const wantsSubgraph = (subgraphIds.includes(String(node_id)) || component.size > 1)
-          && !sameAsCurrentOrigin && !sameComponent && !memberOfCurrentStation;
+          && !sameAsCurrentOrigin && !sameComponent && !pureStationMember;
         if (wantsSubgraph) {
           if (drill && drill.stack.length >= 1) {
             window.setTimeout(() => enterMultilevelNode(node_id), 140);
