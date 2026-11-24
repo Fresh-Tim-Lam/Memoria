@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """L0_1 折叠容器 → 子图 backgroundGhost 回归（task-391 rev12，真机 CDP）。
 
 动机（Lead 真机复核发现的回归）：父视图把 container 组折叠成簇节点后，成员是 hidden、
@@ -156,6 +156,46 @@ def test_l0_1_enter_group_keeps_background_ghost() -> None:
         shutil.rmtree(work_kb, ignore_errors=True)
         shutil.rmtree(cfg_dir, ignore_errors=True)
         shutil.rmtree(raw_out.parent, ignore_errors=True)
+
+
+RENDERER = ROOT / "src" / "memoria" / "ui" / "static" / "app" / "js" / "graph-multilevel" / "renderer-adapter.js"
+
+
+def _presentation_link_body() -> str:
+    src = RENDERER.read_text(encoding="utf-8")
+    start = src.index("_drawPresentationLinks(ctx)")
+    end = src.index("_draw() {", start)
+    return src[start:end]
+
+
+def test_presentation_links_are_layout_hints_not_painted_edges() -> None:
+    """graph-agent-intent2：presentation links 只作布局提示，绝不能画无箭头裸线。
+
+    VM 数据边是类型/方向唯一权威；匹配到 VM 边 ⇒ 只由 drawDirectedEdge 画；
+    匹配不到 VM 边 ⇒ 不画。presentation 的 kind 不得覆盖 VM edge type。
+    """
+    body = _presentation_link_body()
+    for forbidden in ("ctx.moveTo", "ctx.lineTo", "ctx.stroke(", "strokeStyle", "setLineDash"):
+        assert forbidden not in body, f"presentation link 仍在绘制：{forbidden}"
+    assert "EDGE_COLORS" not in body
+    assert "const type = kind" not in body
+    assert "_edgeList" in body
+    assert "vmPairs.set" in body
+    assert "presentationLinkMatchedVm" in body
+    assert "presentationLinkBareDraws" in body
+    assert "永不画 presentation 裸线" in body
+
+
+def test_vm_data_edges_remain_the_only_directed_semantic_edges() -> None:
+    src = RENDERER.read_text(encoding="utf-8")
+    assert "drawDirectedEdge(" in src
+    assert "EDGE_COLORS[edge.type] || EDGE_COLORS.reference" in src
+    assert "EDGE_DASH[edge.type] || []" in src
+    start = src.index("_hoverNeighbors() {")
+    end = src.index("_paintGalaxyNode", start)
+    body = src[start:end]
+    assert "this._edgeList" in body
+    assert "this._presentation" not in body
 
 
 

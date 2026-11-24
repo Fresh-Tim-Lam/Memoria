@@ -1,9 +1,15 @@
-"""联想/联系型知识点 leaf 图谱：不继承上一站背景 ghost。
+"""联想/联系型知识点 leaf 图谱：返回入口/空心是站点级状态（rev53）。
 
 2026-11-15 人的裁决（BACKGROUND-STACK §12）：
 - 点击联想知识点进入它自身图谱时，只保留关联桥节点用于返回；
 - 不保留上一站整张背景图 / L0_1 ghost；
 - 点击桥节点 = 返回上一站，并打开该桥节点的知识点窗口。
+
+2026-11-24 rev53（ann-mwuelm43/ann-mwueqqkx 监督结论）：
+- 返回入口/空心是**站点级导航来源状态**，不是一次性动作开关（hollowFor(entry)）；
+- 每站至多一个返回入口；bridge 与 ghost/background 互斥；
+- 一站一节点一个 display_role（member / one_hop / bridge_return）；
+- 目的地判定单一函数 resolveDestination（nodeClick 与 enterMultilevelNode 共用）。
 
 本测试钉住 app.js 的接线；真实多级图行为由 dev CDP 验证。
 """
@@ -21,8 +27,8 @@ def _src() -> str:
 
 def test_association_leaf_drops_background_ghost() -> None:
     src = _src()
-    # rev52：association leaf 只由 incoming extend（本节点是 target）成立
-    assert "const isAssociationLeaf = incomingIds.length > 0;" in src
+    # rev53：association leaf 由 incoming extend（target）或从 leaf 链式深入成立
+    assert "const isAssociationLeaf = incomingIds.length > 0 || forceBridgeReturn;" in src
     assert "returnViaBridge" in src
     assert "backgroundGhost = null; // 不保留上一站 L0_1 ghost" in src
 
@@ -51,53 +57,73 @@ def test_navigation_requires_real_subgraph_and_blocks_reentry() -> None:
     assert "function multilevelReferenceComponent" in src
     assert "sameAsCurrentOrigin" in src
     assert "sameComponent" in src
-    assert "component.size > 1" in src
+    assert "referenceComponent.size > 1" in src
     assert "curEntry.originNodeId != null" in src
 
 
-def test_current_station_members_do_not_navigate_again() -> None:
-    """2026-11-24：本站“原生成员”节点不能借自己再跳一个子图。
+def test_resolve_destination_is_single_source_of_truth() -> None:
+    """rev53：目的地判定单一函数，nodeClick 与 enterMultilevelNode 共用。
 
-    - node-007 这类纯 L0_1 成员：无 association/subgraph 能力 ⇒ 阻断；
-    - node-006 是原生成员、其 extend 边是 outgoing source（006→011）⇒ 不算
-      association one-hop，点击同样不导航（人 2026-11-24 批注 ann-mwue3mo6 的纠正）；
-    - node-011 作为 extend **target**（被挂接进来的一跳）或显式 subgraph 入口 ⇒ 允许导航；
-    - 根站 LL 没有 groupId，也必须能识别原生成员（node-006 在 LL 站同样不导航）；
-    - 重复点同一节点仍不能叠层：sameAsCurrentOrigin / sameComponent 仍是前置条件。
+    - extend target（incomingEdge）或显式 subgraph ⇒ association_leaf / one_hop；
+    - extend source 不改变成员身份 ⇒ native_member blocked；
+    - 多归属 ⇒ multi_membership blocked（显式选择，零禁用）；
+    - 无 group 归属 ⇒ reference_component。
     """
     src = _src()
-    assert "memberOfCurrentStation" in src
-    # 守卫从“成员即阻断”细化为“纯成员且无 association/subgraph 能力才阻断”
-    assert "hasAssociationCapability" in src
-    assert "pureStationMember" in src
-    assert "!pureStationMember" in src
-    assert "!memberOfCurrentStation" not in src
-    # association 能力判据：显式子图入口 或 **作为 extend target**（不是 outgoing source）
-    assert "subgraphIds.includes(String(node_id))" in src
-    assert "multilevelIsAssociationOneHop" in src
-    # 成员身份不再只靠 groupId（根站 LL 无 groupId 也要识别原生成员）
-    assert "multilevelIsNativeStationMember" in src
-    assert "if (!groupId) return true;" in src
+    assert "function multilevelResolveDestination(node, incomingEdge, dimension, memberships)" in src
+    # nodeClick 与 enterMultilevelNode 都调用同一函数
+    node_click = src.index('renderer.on("nodeClick"')
+    click_end = src.index('renderer.on("groupClick"', node_click)
+    assert "multilevelResolveDestination(" in src[node_click:click_end]
+    enter_node = src.index("function enterMultilevelNode(")
+    enter_end = src.index("function backMultilevelView(", enter_node)
+    assert "multilevelResolveDestination(" in src[enter_node:enter_end]
+    assert "reason: \"native_member\"" in src
+    assert "reason: \"multi_membership\"" in src
+    assert "explicit_subgraph" in src
+    assert "destination: \"association_leaf\"" in src
+    assert "destination: \"reference_component\"" in src
+
+
+def test_member_nodes_do_not_navigate_again() -> None:
+    """2026-11-24：本站原生成员（node-006/node-007）不导航；node-011（extend target）可导航。"""
+    src = _src()
+    # nodeClick 不再维护独立 hasAssociationCapability/pureStationMember 分支
+    assert "pureStationMember" not in src
+    assert "hasAssociationCapability" not in src
+    assert "multilevelIncomingExtendEdge" in src
+    assert "multilevelStationMemberships" in src
     # 重复点击同一节点不叠层
     assert "!sameAsCurrentOrigin" in src
     assert "!sameComponent" in src
 
 
-def test_association_direction_is_single_source_of_truth() -> None:
-    """rev52：extend 方向性判据单一化，nodeClick 与 enterMultilevelNode 共用。
-
-    - 只有 extend target 是 association one-hop；source 只是原生节点向外挂接；
-    - enterMultilevelNode 对原生成员有防御性守卫，且 isAssociationLeaf 仅由
-      incoming extend（incomingIds）成立，避免 006 从其它路径被组装成 association leaf。
-    """
+def test_hollow_is_station_level_state_not_one_shot() -> None:
+    """rev53：空心按 entry 恢复（前进/后退/恢复），不再 fromBack 清空。"""
     src = _src()
-    assert "function multilevelIsAssociationOneHop" in src
-    assert "String(ends.target) === id" in src
-    assert "String(ends.source) === String(node_id)" not in src
-    # enterMultilevelNode：原生成员 + 非 association target + 非显式 subgraph ⇒ 不进入
-    assert "isAssociationTarget = multilevelIsAssociationOneHop(targetId, rootEdgePool)" in src
-    assert "isExplicitSubgraph" in src
-    assert "isNativeMember && !isAssociationTarget && !isExplicitSubgraph" in src
-    # 只有 incoming extend 才构成 association leaf
-    assert "const isAssociationLeaf = incomingIds.length > 0;" in src
+    assert "function multilevelHollowFor(entry)" in src
+    # bridge 优先于普通 hollowNodeId
+    assert "if (entry.returnViaBridge) return String(entry.returnViaBridge);" in src
+    assert "if (entry.hollowNodeId) return String(entry.hollowNodeId);" in src
+    # 前进/后退/恢复统一按 entry 恢复空心
+    assert "mounted.renderer.setHollowNode?.(multilevelHollowFor(entry));" in src
+    assert "opts.fromBack ? null" not in src
 
+
+def test_single_return_entry_roles_and_bridge_exclusivity() -> None:
+    """rev53：每站至多一个返回入口；bridge 与 ghost/background 互斥；一站一角色。"""
+    src = _src()
+    # 互斥：有 bridge 返回入口时不挂 ghost/background
+    assert "if (entry.returnViaBridge) {" in src
+    assert "entry.backgroundGhost = null;" in src
+    assert "entry.backgroundLayers = [];" in src
+    # 角色单一函数
+    assert "function multilevelNodeRole(nodeId, entry)" in src
+    assert "function multilevelRolesForEntry(entry, ids)" in src
+    assert '"bridge_return"' in src
+    assert '"one_hop"' in src
+    assert '"member"' in src
+    # 每站把 roles 写进 presentation（只读展示元数据）
+    assert "roles: multilevelRolesForEntry(entry, roleIds)" in src
+    # bridge 只出现一次：fgIds 去重
+    assert "fgIds = [...new Set(fgIds.map(String))];" in src

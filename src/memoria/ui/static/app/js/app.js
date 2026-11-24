@@ -2012,6 +2012,23 @@ async function call(fn, ...args) {
     const mounted = g?.mounted;
     if (!g || !host || !mounted?.renderer) return false;
     g.vm = entry.vm;
+    // rev53：每站的角色表单一来源（member / one_hop / bridge_return），由 entry 状态推导；
+    // 同一节点一次只占一个角色，禁止 bridge 也作为普通成员重复出现。
+    if (entry.presentation) {
+      const roleIds = (entry.vm?.nodes || []).map((n) => String(n.id));
+      if (entry.returnViaBridge) roleIds.push(String(entry.returnViaBridge));
+      entry.presentation = {
+        ...entry.presentation,
+        roles: multilevelRolesForEntry(entry, roleIds),
+      };
+    }
+    // rev53：每站至多一个返回入口——bridge 与 ghost/background 互斥。
+    if (entry.returnViaBridge) {
+      entry.backgroundGhost = null;
+      entry.backgroundSnapshot = [];
+      entry.backgroundEdges = [];
+      entry.backgroundLayers = [];
+    }
     g.presentation = entry.presentation;
     mounted.setPresentation(entry.presentation);
     mounted.setFocusNode(entry.focusNodeId || null);
@@ -2042,8 +2059,9 @@ async function call(fn, ...args) {
     // 2026-11-15：snapshot 必须最后恢复。背景层/幽灵会在 set 时启动力模拟，
     // 若先 restore 再挂背景，返回上一站会重新布局（画面闪、L0_x 位置变化）。
     if (entry.snapshot && !opts.fromBack) mounted.renderer.restoreViewState(entry.snapshot);
-    // 返回后不保留上一站的导航空心；空心只表示“刚刚导航到达这里”。
-    mounted.renderer.setHollowNode?.(opts.fromBack ? null : (entry.hollowNodeId || null));
+    // rev53：空心是**站点级导航来源状态**，不是一次性动作开关。前进/后退/恢复都按 entry 恢复：
+    // hollowFor(entry) = entry.returnViaBridge || entry.hollowNodeId || null。
+    mounted.renderer.setHollowNode?.(multilevelHollowFor(entry));
     // 导航点击的节点钉在它离开时的视图位置，其他节点由力自由排布。
     mounted.renderer.setNavigationAnchor?.(opts.anchor || null);
     renderMultilevelDrillbar();
@@ -2391,59 +2409,83 @@ async function call(fn, ...args) {
     return true;
   }
 
-  /**
-   * task-391 rev52：**方向性单一判据**——extend 关联边只有 target（被挂接进来的一跳）
-   * 才是 association one-hop；source 只是原生节点向外挂接，不改变其本站成员身份。
-   * 点击导航既判据与 enterMultilevelNode 组装 leaf 都必须用这一个函数。
-   */
-  function multilevelIsAssociationOneHop(nodeId, edgePool) {
-    const id = String(nodeId);
-    for (const e of edgePool || []) {
-      if (String(e?.type || "") !== "extend") continue;
-      const ends = multilevelEdgeEnds(e);
-      if (ends && String(ends.target) === id) return true;
-    }
-    return false;
+  /** rev53：站点返回入口的唯一空心节点：bridge 优先于普通 hollowNodeId。 */
+  function multilevelHollowFor(entry) {
+    if (!entry) return null;
+    if (entry.returnViaBridge) return String(entry.returnViaBridge);
+    if (entry.hollowNodeId) return String(entry.hollowNodeId);
+    return null;
   }
 
-  /**
-   * task-391 rev52：判断节点是否是“当前站原生成员”（不依赖 groupId：根站/LL 也要能识别）。
-   * 依据 presentation groups 的 member_ids 与 parent 层级：
-   * - 有 groupId（簇子站）：属于该组或其后代组的成员；
-   * - 无 groupId（根站/LL 等）：属于任一 presentation 分组的成员即原生后代（节点属于该站内容）。
-   */
-  function multilevelIsNativeStationMember(nodeId, entry, presentation) {
+  /** rev53：一站一节点只一个 display_role：bridge_return / one_hop / member。 */
+  function multilevelNodeRole(nodeId, entry) {
     const id = String(nodeId);
-    const groupId = entry?.groupId != null ? String(entry.groupId) : "";
+    if (!entry) return "member";
+    if (entry.returnViaBridge && String(entry.returnViaBridge) === id) return "bridge_return";
+    if (multilevelHollowFor(entry) === id) return "one_hop";
+    return "member";
+  }
+
+  function multilevelRolesForEntry(entry, ids) {
+    const roles = {};
+    for (const raw of ids || []) {
+      const id = String(raw);
+      roles[id] = multilevelNodeRole(id, entry);
+    }
+    return roles;
+  }
+
+  /** rev53：节点的 presentation group 归属（用于多归属显式选择/零禁用与原生成员判定）。 */
+  function multilevelStationMemberships(nodeId, entry, presentation) {
+    const id = String(nodeId);
     const groups = [
       ...(entry?.presentation?.groups || []),
       ...(presentation?.groups || []),
     ];
-    const seen = new Set();
-    const byId = new Map();
+    const out = [];
     for (const g of groups) {
       const gid = String(g?.group_id || "");
-      if (gid && !byId.has(gid)) byId.set(gid, g);
+      if (!gid || out.includes(gid)) continue;
+      if ((g.member_ids || []).map(String).includes(id)) out.push(gid);
     }
-    for (const g of groups) {
-      const gid = String(g?.group_id || "");
-      if (!gid || seen.has(gid)) continue;
-      seen.add(gid);
-      if (!(g.member_ids || []).map(String).includes(id)) continue;
-      if (!groupId) return true; // 根站/LL：任何 presentation 分组内成员都算本站原生内容
-      if (gid === groupId) return true;
-      // 当前组的下级组（parent_id 链）成员也属于本站
-      let cur = g;
-      let hops = 0;
-      while (cur && hops < 8) {
-        const pid = String(cur.parent_id || "");
-        if (!pid) break;
-        if (pid === groupId) return true;
-        cur = byId.get(pid) || null;
-        hops += 1;
-      }
+    return out;
+  }
+
+  /** rev53：extend 方向唯一判据的边投影：只有 target 是 one-hop。 */
+  function multilevelIncomingExtendEdge(nodeId, edgePool) {
+    const id = String(nodeId);
+    for (const e of edgePool || []) {
+      if (String(e?.type || "") !== "extend") continue;
+      const ends = multilevelEdgeEnds(e);
+      if (ends && String(ends.target) === id) return e;
     }
-    return false;
+    return null;
+  }
+
+  /**
+   * rev53：目的地判定**单一函数**（nodeClick 与 enterMultilevelNode 共用）。
+   * - extend target（incomingEdge 非空）或显式 subgraph_nodes ⇒ association_leaf / one_hop；
+   * - extend source 不改变成员身份：有 group 归属 ⇒ blocked(native_member)；
+   * - 无 group 归属 ⇒ reference_component（reference 连通子图）；
+   * - 多归属（memberships > 1）⇒ blocked(multi_membership)，需显式选择，零禁用。
+   */
+  function multilevelResolveDestination(node, incomingEdge, dimension, memberships) {
+    const id = String(node?.id || "");
+    const dim = String(dimension || "");
+    const owners = [...new Set((memberships || []).map(String).filter(Boolean))];
+    const base = { id, dimension: dim, memberships: owners };
+    if (!id) return { ...base, destination: "blocked", reason: "no_node" };
+    if (owners.length > 1) return { ...base, destination: "blocked", reason: "multi_membership" };
+    if (incomingEdge) {
+      return { ...base, destination: "association_leaf", role: "one_hop", edge: incomingEdge };
+    }
+    if (node?.explicit_subgraph) {
+      return { ...base, destination: "association_leaf", role: "one_hop" };
+    }
+    if (owners.length === 0) {
+      return { ...base, destination: "reference_component", role: "member" };
+    }
+    return { ...base, destination: "blocked", reason: "native_member", role: "member" };
   }
 
   function enterMultilevelNode(nodeId) {
@@ -2471,24 +2513,31 @@ async function call(fn, ...args) {
       ...(current.vm?.edges || []),
       ...(rootPayload.vm?.edges || []),
     ];
-    // rev52：方向性判据 + 原生成员守卫（防御性；nodeClick 已按同一判据 gate）。
-    // extend source 不改变成员身份：原生成员只有作为 association target 或有显式
-    // subgraph_nodes 入口时才允许进入子图；避免 node-006（006→011 的 source）被
-    // referenceComponent 等其它路径再次组装成 association leaf。
-    const isAssociationTarget = multilevelIsAssociationOneHop(targetId, rootEdgePool);
+    // rev53：目的地判定与 nodeClick 共用同一个 resolveDestination 单一函数。
+    // extend target/显式 subgraph ⇒ association_leaf；extend source 不改成员身份；
+    // 多归属 blocked（显式选择，零禁用）。
     const isExplicitSubgraph = (current.presentation?.subgraph_nodes || []).map(String).includes(targetId);
-    const isNativeMember = multilevelIsNativeStationMember(
+    const incomingEdge = multilevelIncomingExtendEdge(targetId, rootEdgePool);
+    const memberships = multilevelStationMemberships(
       targetId, current, state.graphMultilevel?.payload?.presentation
     );
-    if (isNativeMember && !isAssociationTarget && !isExplicitSubgraph) return false;
-    const hasOutgoingExtend = rootEdgePool.some((e) => {
-      if (String(e?.type) !== "extend") return false;
-      const ends = multilevelEdgeEnds(e);
-      return !!ends && String(ends.source) === targetId;
-    });
+    const destination = multilevelResolveDestination(
+      { ...(byId.get(targetId) || { id: targetId }), explicit_subgraph: isExplicitSubgraph },
+      incomingEdge,
+      current.vm?.dimension_id || rootPayload.vm?.dimension_id,
+      memberships
+    );
+    if (destination.destination === "blocked") return false;
+    // 从 association leaf（有 returnViaBridge）继续深入时：子站也以父站焦点节点作为
+    // 唯一 bridge_return 返回入口（bridge 与 ghost/background 互斥）。
+    const forceBridgeReturn = !!(current.returnViaBridge
+      && current.focusNodeId && byId.has(String(current.focusNodeId)));
     const referenceComponent = multilevelReferenceComponent(targetId, current);
-    if (referenceComponent.size > 1 && !hasOutgoingExtend) {
-      return enterMultilevelReferenceComponent(targetId, referenceComponent, current, mounted, drill, host);
+    if (destination.destination === "reference_component") {
+      if (referenceComponent.size > 1) {
+        return enterMultilevelReferenceComponent(targetId, referenceComponent, current, mounted, drill, host);
+      }
+      return false;
     }
     const neighborIds = new Set();
     const outgoingIds = [];
@@ -2520,9 +2569,9 @@ async function call(fn, ...args) {
     let fgIds = [targetId, ...neighborIds].filter((id) => byId.has(id));
     const presentationLinks = [];
     let presentationGroups = [];
-    // rev52：只有存在 incoming extend（本节点是 target）才构成 association leaf；
-    // 仅作为 extend source 的原生节点（如 node-006）不得被组装成关联 leaf。
-    const isAssociationLeaf = incomingIds.length > 0;
+    // rev53：incoming extend（本节点是 target）或从 leaf 继续深入的链式返回才构成
+    // association leaf；仅作为 extend source 的原生节点（如 node-006）不构成。
+    const isAssociationLeaf = incomingIds.length > 0 || forceBridgeReturn;
     let bridgeId = null;
     if (isAssociationLeaf) {
       // 人 2026-11-15：联想 leaf 不只是一对节点；把当前站的直连 KP /
@@ -2548,7 +2597,8 @@ async function call(fn, ...args) {
       const allowed = new Set([targetId]);
       // 人 2026-11-15：必须保留“上一站桥接他的节点”，所以优先取 incoming extend 邻居；
       // 不能为了全新建节点把上一站桥删掉。
-      bridgeId = incomingIds.find((id) => byId.has(id))
+      bridgeId = (forceBridgeReturn ? String(current.focusNodeId) : null)
+        || incomingIds.find((id) => byId.has(id))
         || [...neighborIds].find((id) => String(id) === String(current.focusNodeId))
         || outgoingIds.find((id) => byId.has(id))
         || [...neighborIds][0] || null;
@@ -2560,8 +2610,8 @@ async function call(fn, ...args) {
           if (!fgIds.includes(id)) fgIds.push(id);
         }
       }
-      // 旧站的其它 extend 邻居不进入本 leaf。
-      fgIds = fgIds.filter((id) => allowed.has(String(id)));
+      // 旧站的其它 extend 邻居不进入本 leaf；bridge 只能出现一次（一个角色）。
+      fgIds = [...new Set(fgIds.filter((id) => allowed.has(String(id))))];
       const addOther = (rawId) => {
         const other = String(rawId || "");
         if (!other) return null;
@@ -2611,7 +2661,19 @@ async function call(fn, ...args) {
       // 进入节点子图谱后，前景节点必须 shown；根站预算可能把它们标成 suppressed。
       return n ? { ...n, presence: "shown" } : n;
     }).filter(Boolean);
-    const visibleEdges = edges.filter((e) => {
+    // rev53：leaf/节点子图的前景边不只 extend——target 与 bridge 之间可能是 reference
+    // （如 011→013），必须保留真实数据边，否则 013 站只有节点没有边。
+    const allEdgePool = [];
+    const seenAllEdges = new Set();
+    for (const e of edgePool) {
+      const key = String(e?.id || "");
+      if (key) {
+        if (seenAllEdges.has(key)) continue;
+        seenAllEdges.add(key);
+      }
+      allEdgePool.push(e);
+    }
+    const visibleEdges = allEdgePool.filter((e) => {
       const ends = multilevelEdgeEnds(e);
       return ends && fgIds.includes(String(ends.source)) && fgIds.includes(String(ends.target));
     }).map((e) => ({ ...e, presence: "shown" }));
@@ -2630,6 +2692,8 @@ async function call(fn, ...args) {
       // 桥节点必须可见，不能被它所在的折叠分组吞掉；否则“返回上一站”入口消失。
       presentationGroups = presentationGroups.filter((g) =>
         !(g.member_ids || []).map(String).includes(String(bridgeId)));
+      // bridge 是返回入口，不得同时作为普通成员重复注入 fgIds。
+      fgIds = [...new Set(fgIds.map(String))];
     }
     const presentation = {
       degrees, files, names, groups: presentationGroups, links: presentationLinks,
@@ -3201,32 +3265,34 @@ async function call(fn, ...args) {
           return;
         }
         openGraphEditorJumpPreview(node_id);
-        // 节点导航能力：显式子图入口，或节点在 reference 连通子图中有兄弟节点。
-        // extend 只表示跨子图关联，不负责子图归属。
+        // rev53：目的地判定**单一函数**（与 enterMultilevelNode 共用 resolveDestination）。
+        // extend target/显式 subgraph ⇒ 可导航；extend source 不改成员身份；多归属禁用。
         const subgraphIds = (multilevelPresentation().subgraph_nodes || []).map(String);
         const component = multilevelReferenceComponent(node_id, curEntry);
         const componentKey = multilevelComponentKey(component);
         const sameAsCurrentOrigin = !!curEntry && curEntry.originNodeId != null
           && String(curEntry.originNodeId) === String(node_id);
         const sameComponent = !!curEntry?.componentKey && curEntry.componentKey === componentKey;
-        // 当前站里的原生成员节点属于本站内容，不应“借它”再跳一个子图。
-        // rev52：不再只靠 groupId（根站 LL 没有 groupId 会漏判 node-006）；
-        // 统一用 presentation groups/member_ids + parent 层级判断原生成员。
-        const memberOfCurrentStation = multilevelIsNativeStationMember(
-          node_id, curEntry, state.graphMultilevel?.payload?.presentation
+        const rootPayload = state.graphMultilevel?.payload || {};
+        const nodeRecord = [
+          ...(curEntry?.vm?.nodes || []),
+          ...(rootPayload.vm?.nodes || []),
+        ].find((n) => String(n?.id) === String(node_id)) || { id: String(node_id) };
+        const incomingEdge = multilevelIncomingExtendEdge(node_id, [
+          ...(curEntry?.vm?.edges || []),
+          ...(rootPayload.vm?.edges || []),
+        ]);
+        const memberships = multilevelStationMemberships(
+          node_id, curEntry, rootPayload.presentation
         );
-        // 但“成员”不等于“纯本站内容”：association（联想/关联）节点虽可能挂在当前组
-        // member_ids 里，它作为 extend **target**（被挂接进来的一跳）或显式子图入口说明
-        // 它有自己的知识子图，点击应导航。只有作为 extend **source** 的原生成员
-        // （如 node-006 的 006→011）不算 —— 方向性判据与 enterMultilevelNode 共用同一函数。
-        const hasAssociationCapability = subgraphIds.includes(String(node_id))
-          || multilevelIsAssociationOneHop(node_id, [
-            ...(curEntry?.vm?.edges || []),
-            ...(state.graphMultilevel?.payload?.vm?.edges || []),
-          ]);
-        const pureStationMember = memberOfCurrentStation && !hasAssociationCapability;
-        const wantsSubgraph = (subgraphIds.includes(String(node_id)) || component.size > 1)
-          && !sameAsCurrentOrigin && !sameComponent && !pureStationMember;
+        const destination = multilevelResolveDestination(
+          { ...nodeRecord, explicit_subgraph: subgraphIds.includes(String(node_id)) },
+          incomingEdge,
+          curEntry?.vm?.dimension_id || rootPayload.vm?.dimension_id,
+          memberships
+        );
+        const wantsSubgraph = destination.destination !== "blocked"
+          && !sameAsCurrentOrigin && !sameComponent;
         if (wantsSubgraph) {
           if (drill && drill.stack.length >= 1) {
             window.setTimeout(() => enterMultilevelNode(node_id), 140);

@@ -2228,11 +2228,6 @@
         if (ends.source === id) out.add(ends.target);
         else if (ends.target === id) out.add(ends.source);
       }
-      for (const ln of (this._presentation && this._presentation.links) || []) {
-        const s = String(ln.source || ""), t = String(ln.target || "");
-        if (s === id && t) out.add(t);
-        else if (t === id && s) out.add(s);
-      }
       return out;
     }
 
@@ -2315,35 +2310,45 @@
     }
 
     /**
-     * task-391 rev26：**presentation-only** demo 连线（容器链 / 容器→KP）。
-     * 从 `presentation.links` 解析已建场景节点（`group:<gid>` 或裸 KP id）后画结构色虚线；
-     * 不新增边、不进 VM/`_edgeList`/edge 统计，纯展示连接。返回本次绘制条数（诊断用）。
+     * task-391 rev?? / graph-agent-intent2：**presentation links 只是布局提示**。
+     *
+     * VM 数据边才是类型与方向的唯一权威：
+     * - 能匹配到 VM 数据边（端点无序对）⇒ 不画 presentation 线，交给数据边 drawDirectedEdge；
+     * - 匹配不到 VM 数据边 ⇒ 不绘制（避免无箭头裸线 / 双权威 / 假方向）；
+     * - presentation 的 kind 不再覆盖 VM edge type，也不参与语义绘制。
+     * 返回值保留为“已解析的 presentation layout hints 数”（既有 UI 诊断/回归依赖），
+     * 实际裸线绘制数固定 0（`_presentationLinkBareDraws`）。
      */
     _drawPresentationLinks(ctx) {
       const links = this._presentation && Array.isArray(this._presentation.links)
         ? this._presentation.links : [];
-      if (!links.length || !ctx.beginPath) return 0;
-      let drawn = 0;
-      ctx.save?.();
+      this._presentationLinkHints = 0;
+      this._presentationLinkMatchedVm = 0;
+      this._presentationLinkUnmatched = 0;
+      this._presentationLinkBareDraws = 0;
+      if (!links.length) return 0;
+      const vmPairs = new Map();
+      for (const edge of this._edgeList || []) {
+        const ends = edgeEndpoints(edge.id);
+        if (!ends) continue;
+        const a = String(ends.source), b = String(ends.target);
+        vmPairs.set(a < b ? `${a}|${b}` : `${b}|${a}`, edge);
+      }
       for (const link of links) {
         if (!link) continue;
         const source = this._scene.get(String(link.source || link.source_id || ""));
         const target = this._scene.get(String(link.target || link.target_id || ""));
         if (!source || !target) continue;
-        const kind = String(link.kind || "structure");
-        const type = kind === "structure" ? "structural" : kind;
-        ctx.strokeStyle = EDGE_COLORS[type] || EDGE_COLORS.structural;
-        ctx.lineWidth = 1.2;
-        if (ctx.setLineDash) ctx.setLineDash(EDGE_DASH[type] || []);
-        ctx.beginPath();
-        ctx.moveTo(source.x, source.y);
-        ctx.lineTo(target.x, target.y);
-        ctx.stroke();
-        if (ctx.setLineDash) ctx.setLineDash([]);
-        drawn += 1;
+        this._presentationLinkHints += 1;
+        const a = String(source.id), b = String(target.id);
+        const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+        if (vmPairs.has(key)) this._presentationLinkMatchedVm += 1;
+        else this._presentationLinkUnmatched += 1;
+        // 永不画 presentation 裸线：匹配 VM ⇒ 由数据边画；未匹配 ⇒ 不画。
       }
-      ctx.restore?.();
-      return drawn;
+      // 保留旧诊断口径（hints 数），同时明确裸线为 0；不触碰 calls.edges/VM edge stats。
+      void ctx;
+      return this._presentationLinkHints;
     }
 
     _draw() {
@@ -2619,6 +2624,10 @@
         collapsedGroups: [...this._collapsedGroups],
         focusNode: this._focusNodeId,
         hiddenMembers: hidden.size,
+        presentationLinkHints: this._presentationLinkHints || 0,
+        presentationLinkMatchedVm: this._presentationLinkMatchedVm || 0,
+        presentationLinkUnmatched: this._presentationLinkUnmatched || 0,
+        presentationLinkBareDraws: this._presentationLinkBareDraws || 0,
         groupLabelCount: (this._groupLabelBoxes || []).length,
         labelLayout: this._labelLayout ? {
           visibleCount: this._labelLayout.visibleCount,

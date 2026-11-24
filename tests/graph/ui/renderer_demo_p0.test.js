@@ -531,7 +531,14 @@ async function runAsync(ctx) {
     assert.strictEqual(r._focusNodeId, hub, "单击 KP 不应改变 focus");
     assert.strictEqual(r._selection.kind, "node");
     assert.ok(r._selectedNeighbors.size >= 1, "未计算一跳邻居");
-    assert.ok(r._ctx.strokeStyles.includes("#f0f6fc"), "选中节点描边未绘制");
+    // 2026-11-24 设计核对：selected ≠ 导航空心，也不再单独画 #f0f6fc 描边；
+    // 选中态是蓝色选择环（rgba(88,166,255,0.62)），#f0f6fc 空心只由 hover 或 _hollowNodeId 驱动。
+    assert.ok(r._ctx.strokeStyles.includes("rgba(88,166,255,0.62)"), "选中节点未绘制选择环描边");
+    assert.ok(!r._ctx.strokeStyles.includes("#f0f6fc"), "选中态不得被当作空心（#f0f6fc 仅 hover/导航空心）");
+    r.setHollowNode(selected);
+    r._draw();
+    assert.ok(r._ctx.strokeStyles.includes("#f0f6fc"), "导航空心（_hollowNodeId）未绘制 #f0f6fc");
+    r.setHollowNode(null);
     let dbl = null;
     r.on("nodeDblClick", (payload) => { dbl = payload; });
     r._onPointerDblClick({ clientX: p.x, clientY: p.y });
