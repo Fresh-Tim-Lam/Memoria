@@ -404,8 +404,6 @@
     if (state.mode === 'off') return;
     const el = e.target;
     if (!el || e.composedPath().includes(host)) return;
-    e.preventDefault();
-    e.stopPropagation();
     state.editingId = null;
     const point = {
       el, selector: selectorOf(el), text: (el.innerText || el.textContent || '').trim().slice(0, 500),
@@ -413,12 +411,16 @@
       tag: String(el.tagName || '').toLowerCase(),
     };
     if (state.mode === 'trajectory') {
+      // 轨迹模式只“旁路记录”，不吞掉事件：图谱点击/导航/小窗等交互照常发生。
       if (!state.trajectory) state.trajectory = [];
       state.trajectory.push(point);
       updateModeButtons();
       showOutline(el);
       return;
     }
+    // 点选模式是模态拾取：吞掉事件，避免触发底层交互。
+    e.preventDefault();
+    e.stopPropagation();
     state.pending = { type: 'point', points: null, ...point };
     openEditor(state.pending);
     setMode('off');

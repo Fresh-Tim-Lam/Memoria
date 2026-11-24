@@ -41,6 +41,15 @@ def test_graph_annotation_markers_follow_world_point() -> None:
     assert "const graphPos = graphMarkerPos(anchor);" in src
 
 
+def test_trajectory_mode_does_not_swallow_graph_interaction() -> None:
+    """2026-11-24：轨迹模式只旁路记录，不吞掉图谱点击/导航事件。"""
+    src = ANNOTATOR.read_text(encoding="utf-8")
+    traj = src.index("if (state.mode === 'trajectory') {")
+    prevent = src.index("e.preventDefault();", traj)
+    assert "return;" in src[traj:prevent]
+    assert "只“旁路记录”，不吞掉事件" in src
+
+
 def test_trajectory_annotations_share_the_point_list() -> None:
     """2026-11-24：轨迹类型与点选类型共用同一个批注列表。"""
     src = ANNOTATOR.read_text(encoding="utf-8")
