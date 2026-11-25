@@ -2363,7 +2363,7 @@ async function call(fn, ...args) {
       const n = nodePool.find((x) => String(x.id) === nid) || {};
       degrees[nid] = Number(curDegrees[nid] || rootDegrees[nid] || 0);
       files[nid] = String(curFiles[nid] || rootFiles[nid] || "");
-      names[nid] = String(curNames[nid] || rootNames[nid] || n.name || n.label || nid);
+      names[nid] = multilevelCanonicalName(nid) || String(curNames[nid] || rootNames[nid] || n.name || n.label || nid);
     }
     const presentation = {
       degrees,
@@ -2406,6 +2406,79 @@ async function call(fn, ...args) {
     const anchor = targetSceneNode ? { id, x: targetSceneNode.x, y: targetSceneNode.y } : null;
     drill.stack.push(nextEntry);
     applyMultilevelView(nextEntry, { anchor });
+    return true;
+  }
+
+  /**
+   * rev57：**单一规范名称解析**（所有 station builder 共用）。
+   * KP 以根 payload 的 node.name/label 为权威；presentation.names 只做补充，
+   * 绝不能把有名字的 KP 显示成 id（同 id 在 LL/深层站必须同名）。
+   */
+  function multilevelCanonicalName(nodeId) {
+    const id = String(nodeId || "");
+    if (!id) return id;
+    const rootPayload = state.graphMultilevel?.payload || {};
+    const nodePools = [
+      ...(rootPayload.vm?.nodes || []),
+      ...(state.graphMultilevel?.vm?.nodes || []),
+    ];
+    for (const n of nodePools) {
+      if (String(n?.id || "") !== id) continue;
+      const own = String(n?.name || n?.label || "").trim();
+      if (own && own !== id) return own;
+      break;
+    }
+    const namePools = [
+      rootPayload.presentation?.names || {},
+      state.graphMultilevel?.presentation?.names || {},
+    ];
+    for (const pool of namePools) {
+      const v = String(pool?.[id] || "").trim();
+      if (v && v !== id) return v;
+    }
+    return id;
+  }
+
+  /** rev57：站点作用域的权威边池——extend 入边只取当前站 VM 内的边，不用根 payload 深层边。 */
+  function multilevelStationEdgePool(entry) {
+    return Array.isArray(entry?.vm?.edges) ? entry.vm.edges : [];
+  }
+
+  /** rev57：节点是否是根 LL 站的原生成员（在根 VM/presentation 中）。 */
+  function multilevelRootNativeMember(nodeId) {
+    const drill = state.graphMultilevel?.drill;
+    if (!drill || !drill.stack.length) return false;
+    const id = String(nodeId || "");
+    if (!id) return false;
+    const root = drill.stack[0];
+    if ((root?.vm?.nodes || []).some((n) => String(n?.id) === id)) return true;
+    const pres = root?.presentation || {};
+    if ((pres.names || {})[id]) return true;
+    if ((pres.files || {})[id]) return true;
+    return false;
+  }
+
+  /** rev57：回到/聚焦已有 LL 祖先站（reuse_ancestor），不新增第二份 LL；保留跳转小窗。 */
+  function enterMultilevelRootLL(nodeId) {
+    const mounted = state.graphMultilevel?.mounted;
+    const drill = ensureMultilevelDrill();
+    if (!mounted?.renderer || !drill || !drill.stack.length) return false;
+    const targetId = String(nodeId);
+    let idx = -1;
+    for (let i = 0; i < drill.stack.length; i += 1) {
+      const title = String(drill.stack[i]?.title || drill.stack[i]?.crumb || "");
+      if (i === 0 || /^LL$/i.test(title)) { idx = i; break; }
+    }
+    if (idx < 0) return false;
+    while (drill.stack.length - 1 > idx) drill.stack.pop();
+    const entry = drill.stack[drill.stack.length - 1];
+    entry.focusNodeId = targetId;
+    applyMultilevelView(entry);
+    mounted.setFocusNode?.(targetId);
+    mounted.renderer.setFocusNode?.(targetId);
+    mounted.renderer.selectNode?.(targetId);
+    updateMultilevelHint(targetId);
+    openGraphEditorJumpPreview(targetId);
     return true;
   }
 
@@ -2476,11 +2549,25 @@ async function call(fn, ...args) {
     const base = { id, dimension: dim, memberships: owners };
     if (!id) return { ...base, destination: "blocked", reason: "no_node" };
     if (owners.length > 1) return { ...base, destination: "blocked", reason: "multi_membership" };
-    if (incomingEdge) {
-      return { ...base, destination: "association_leaf", role: "one_hop", edge: incomingEdge };
-    }
+    // 显式 subgraph 入口优先（如 010/011/012/013 的自身 leaf）。
     if (node?.explicit_subgraph) {
       return { ...base, destination: "association_leaf", role: "one_hop" };
+    }
+    // rev57：根 LL 原生成员——在本站（LL root）点击不导航；在更深站点击目的地是 LL
+    // （不是普通 association leaf），与 004→002/012→002 的 extend 入边无关。
+    if (node?.root_native) {
+      if (node?.is_root_station) {
+        return { ...base, destination: "blocked", reason: "native_member", role: "member" };
+      }
+      return {
+        ...base,
+        destination: "ll_subgraph",
+        role: incomingEdge ? "one_hop" : "member",
+        targetDepth: 0,
+      };
+    }
+    if (incomingEdge) {
+      return { ...base, destination: "association_leaf", role: "one_hop", edge: incomingEdge };
     }
     if (owners.length === 0) {
       return { ...base, destination: "reference_component", role: "member" };
@@ -2509,25 +2596,30 @@ async function call(fn, ...args) {
     if (!byId.has(targetId)) return false;
     // reference 连通分量 > 1 且该节点没有自己的 extend 子节点：
     // 进入 reference 子图（如 node-002 的 LL）。有 extend 子节点的关联节点仍走 association leaf。
-    const rootEdgePool = [
-      ...(current.vm?.edges || []),
-      ...(rootPayload.vm?.edges || []),
-    ];
+    const stationEdgePool = multilevelStationEdgePool(current);
     // rev53：目的地判定与 nodeClick 共用同一个 resolveDestination 单一函数。
-    // extend target/显式 subgraph ⇒ association_leaf；extend source 不改成员身份；
-    // 多归属 blocked（显式选择，零禁用）。
+    // rev57：extend 入边只取当前站作用域（stationEdgePool），根 payload 深层边不得给
+    // 当前站节点判 one-hop（LL root 的 node-002 不因 012→002 被判 association）。
     const isExplicitSubgraph = (current.presentation?.subgraph_nodes || []).map(String).includes(targetId);
-    const incomingEdge = multilevelIncomingExtendEdge(targetId, rootEdgePool);
+    const incomingEdge = multilevelIncomingExtendEdge(targetId, stationEdgePool);
     const memberships = multilevelStationMemberships(
       targetId, current, state.graphMultilevel?.payload?.presentation
     );
     const destination = multilevelResolveDestination(
-      { ...(byId.get(targetId) || { id: targetId }), explicit_subgraph: isExplicitSubgraph },
+      {
+        ...(byId.get(targetId) || { id: targetId }),
+        explicit_subgraph: isExplicitSubgraph,
+        root_native: multilevelRootNativeMember(targetId),
+        is_root_station: drill.stack.length === 1,
+      },
       incomingEdge,
       current.vm?.dimension_id || rootPayload.vm?.dimension_id,
       memberships
     );
     if (destination.destination === "blocked") return false;
+    if (destination.destination === "ll_subgraph") {
+      return enterMultilevelRootLL(targetId);
+    }
     // 从 association leaf（有 returnViaBridge）继续深入时：子站也以父站焦点节点作为
     // 唯一 bridge_return 返回入口（bridge 与 ghost/background 互斥）。
     const forceBridgeReturn = !!(current.returnViaBridge
@@ -2678,7 +2770,8 @@ async function call(fn, ...args) {
     const names = {};
     const degrees = {};
     for (const id of fgIds) {
-      names[id] = String(curNames[id] || id);
+      // rev57：同一规范名称函数；缺 curNames 也不能退化成 id（node-002 全站=第二个知识点）。
+      names[id] = multilevelCanonicalName(id);
       degrees[id] = Number((current.presentation?.degrees || {})[id] || 0);
     }
     const files = {};
@@ -3267,15 +3360,19 @@ async function call(fn, ...args) {
           ...(curEntry?.vm?.nodes || []),
           ...(rootPayload.vm?.nodes || []),
         ].find((n) => String(n?.id) === String(node_id)) || { id: String(node_id) };
-        const incomingEdge = multilevelIncomingExtendEdge(node_id, [
-          ...(curEntry?.vm?.edges || []),
-          ...(rootPayload.vm?.edges || []),
-        ]);
+        // rev57：extend 入边只取当前站作用域；根 payload 深层边不得让 LL root 的节点被判 one-hop。
+        const stationEdgePool = multilevelStationEdgePool(curEntry);
+        const incomingEdge = multilevelIncomingExtendEdge(node_id, stationEdgePool);
         const memberships = multilevelStationMemberships(
           node_id, curEntry, rootPayload.presentation
         );
         const destination = multilevelResolveDestination(
-          { ...nodeRecord, explicit_subgraph: subgraphIds.includes(String(node_id)) },
+          {
+            ...nodeRecord,
+            explicit_subgraph: subgraphIds.includes(String(node_id)),
+            root_native: multilevelRootNativeMember(node_id),
+            is_root_station: !!drill && drill.stack.length === 1,
+          },
           incomingEdge,
           curEntry?.vm?.dimension_id || rootPayload.vm?.dimension_id,
           memberships

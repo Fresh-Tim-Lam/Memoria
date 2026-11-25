@@ -151,3 +151,36 @@ def test_leaf_foreground_admission_rejects_presentation_group_targets() -> None:
     delete_pos = src.index('directIds.delete(String(bridgeId || ""));')
     step2_pos = src.index("for (const ln of curLinks)", delete_pos)
     assert delete_pos < step2_pos, "directIds.delete(bridge) 必须在步骤②一跳扩展之前"
+
+def test_canonical_names_and_station_scoped_destination() -> None:
+    """rev57（系统性错误）：同 id 全站同名 + station-scoped extend 入边 + LL 原生成员。
+
+    - 名称：单一 `multilevelCanonicalName`，KP 以根 payload node.name/label 为权威，
+      presentation.names 只补充；component/leaf builder 都不得退化成 id；
+    - 边：`multilevelStationEdgePool(entry)` 只取当前站 VM 边，根 payload 深层边不得
+      给当前站节点判 one-hop（LL root 的 node-002 不因 012→002 被判 association）；
+    - 根 LL 原生成员：`multilevelRootNativeMember`；LL root 点击不导航，深层点击
+      destination=ll_subgraph 并复用已有 LL（enterMultilevelRootLL）；
+    - 禁止 id 特例。
+    """
+    src = _src()
+    assert "function multilevelCanonicalName(nodeId)" in src
+    assert "node.name/label" in src or "node?.name || node?.label" in src
+    # component / leaf builder 都使用同一 canonical 名称函数
+    assert src.count("multilevelCanonicalName(") >= 3  # 定义 + component builder + leaf builder
+    assert "names[nid] = multilevelCanonicalName(nid)" in src
+    assert "names[id] = multilevelCanonicalName(id);" in src
+    # station-scoped 权威边池
+    assert "function multilevelStationEdgePool(entry)" in src
+    assert "multilevelIncomingExtendEdge(targetId, stationEdgePool)" in src
+    assert "multilevelIncomingExtendEdge(node_id, stationEdgePool)" in src
+    # 根 LL 原生成员判定 + LL 复用
+    assert "function multilevelRootNativeMember(nodeId)" in src
+    assert "root_native: multilevelRootNativeMember(targetId)" in src
+    assert "root_native: multilevelRootNativeMember(node_id)" in src
+    assert "destination: \"ll_subgraph\"" in src
+    assert "function enterMultilevelRootLL(nodeId)" in src
+    # LL root 原生成员点击 blocked（可保留预览），不是 association leaf
+    assert 'reason: "native_member"' in src
+    # 禁止 id 特例
+    assert '=== "node-002"' not in src
