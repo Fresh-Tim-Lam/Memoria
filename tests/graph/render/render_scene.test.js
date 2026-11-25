@@ -568,9 +568,10 @@ function run() {
     ctx.strokes.length = 0;
     r._draw();
     // graph-agent-intent2 新口径：presentation links 只是布局提示，不是第二套绘制权威。
-    // - 能匹配 VM 数据边 ⇒ 不画 presentation 线（交数据边）；匹配不到 ⇒ 也不画（禁止裸线/假方向）；
-    // - 只有 VM 数据边是类型与方向的唯一表达；bareDraws 恒为 0。
-    // 3 条可解析 hints = L0_1→L0_2、L0_2→L0_3、L0_3→visibleKp；第 4 条 group→hub 端点已折叠隐藏被跳过。
+    // - 能匹配 VM 数据边 ⇒ 不画 presentation 线（交数据边）；
+    // - 未匹配且 kind=structure 的 group↔KP / KP↔group ⇒ 画中性蓝实线结构提示（无箭头、不进 _edgeList）；
+    // - 其它未匹配（如 group↔group）不画；语义裸线 bareDraws 恒为 0。
+    // 3 条可解析 hints = L0_1↔L0_2、L0_2↔L0_3、L0_3↔visibleKp；第 4 条 group→hub 隐藏跳过。
     assert.strictEqual(r.lastRender.presentationLinkHints, 3,
       `presentation hints 数量应为 3（第 4 条端点被折叠隐藏），实际 ${r.lastRender.presentationLinkHints}`);
     assert.strictEqual(r.lastRender.presentationLinkMatchedVm, 0,
@@ -578,11 +579,15 @@ function run() {
     assert.strictEqual(r.lastRender.presentationLinkUnmatched, 3,
       "未匹配 VM 数据边的 presentation hints 应计为 unmatched");
     assert.strictEqual(r.lastRender.presentationLinkBareDraws, 0,
-      "presentation 裸线绘制数必须恒为 0（唯一绘制表达是 VM 数据边）");
-    const bareConnectors = ctx.strokes.filter((s) => s.dash.length === 2 && s.dash[0] === 4 && s.dash[1] === 4
-      && String(s.strokeStyle).replace(/\s+/g, "") === "rgba(139,148,158,0.55)"
-      && Math.abs(s.lineWidth - 1.2) < 0.01);
-    assert.strictEqual(bareConnectors.length, 0, `presentation 不得再画裸连线，实际 ${bareConnectors.length}`);
+      "presentation 语义裸线绘制数必须恒为 0（唯一语义绘制表达是 VM 数据边）");
+    assert.strictEqual(r.lastRender.presentationHintDraws, 3,
+      `group/container 结构提示线应画 3 条（2 条 group↔group + 1 条 group↔KP），实际 ${r.lastRender.presentationHintDraws}`);
+    const structureHints = ctx.strokes.filter((s) => s.dash.length === 0
+      && String(s.strokeStyle).replace(/\s+/g, "") === "rgba(88,166,255,0.55)"
+      && Math.abs(s.lineWidth - 1.2) < 0.01 && s.to);
+    assert.strictEqual(structureHints.length, 3,
+      `结构提示线应画 3 条蓝色实线，实际 ${structureHints.length}`);
+    assert.strictEqual(r.lastRender.presentationLinkBareDraws, 0, "语义裸线仍必须为 0");
     assert.strictEqual(r.lastRender.edges, edgesBefore, "presentation 连线不得改变 edge 统计");
     assert.strictEqual(r._edgeList.length, edgeListBefore, "presentation 连线不得写入 _edgeList");
     r.dispose();
