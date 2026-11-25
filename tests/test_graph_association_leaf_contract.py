@@ -57,17 +57,18 @@ def test_navigation_requires_real_subgraph_and_blocks_reentry() -> None:
     assert "function multilevelReferenceComponent" in src
     assert "sameAsCurrentOrigin" in src
     assert "sameComponent" in src
-    assert "referenceComponent.size > 1" in src
+    assert "referenceComponent.size > 1" not in src
     assert "curEntry.originNodeId != null" in src
 
 
 def test_resolve_destination_is_single_source_of_truth() -> None:
     """rev53：目的地判定单一函数，nodeClick 与 enterMultilevelNode 共用。
 
-    - extend target（incomingEdge）或显式 subgraph ⇒ association_leaf / one_hop；
+    - 唯一权威：当前站 in-scope extend target（incomingEdge）⇒ association_leaf / one_hop；
+    - presentation.subgraph_nodes 不是导航权威；reference 边不产生导航；
     - extend source 不改变成员身份 ⇒ native_member blocked；
     - 多归属 ⇒ multi_membership blocked（显式选择，零禁用）；
-    - 无 group 归属 ⇒ reference_component。
+    - 无权威入口 ⇒ blocked:no_authoritative_entry（只预览/选中）。
     """
     src = _src()
     assert "function multilevelResolveDestination(node, incomingEdge, dimension, memberships)" in src
@@ -80,9 +81,11 @@ def test_resolve_destination_is_single_source_of_truth() -> None:
     assert "multilevelResolveDestination(" in src[enter_node:enter_end]
     assert "reason: \"native_member\"" in src
     assert "reason: \"multi_membership\"" in src
-    assert "explicit_subgraph" in src
+    assert "explicit_subgraph" not in src
+    assert "subgraphIds" not in src
     assert "destination: \"association_leaf\"" in src
-    assert "destination: \"reference_component\"" in src
+    assert "destination: \"reference_component\"" not in src
+    assert 'reason: "no_authoritative_entry"' in src
 
 
 def test_member_nodes_do_not_navigate_again() -> None:
@@ -184,3 +187,31 @@ def test_canonical_names_and_station_scoped_destination() -> None:
     assert 'reason: "native_member"' in src
     # 禁止 id 特例
     assert '=== "node-002"' not in src
+
+def test_reference_edge_and_presentation_subgraph_do_not_navigate() -> None:
+    """rev58（node-013 bug）：presentation.subgraph_nodes 只是视觉/布局提示，不是导航权威。
+
+    真机 bug：node-013 与 011 是 reference 数据边，却被 subgraph_nodes 判成 association leaf
+    并压栈进入“子图”。修复后：
+    - destination 判据不再读取 presentation.subgraph_nodes（无 explicit_subgraph/subgraphIds）；
+    - 唯一可导航权威 = 当前站 in-scope 的 extend target 入边；
+    - reference 边 / 无 extend 入边 ⇒ blocked:no_authoritative_entry，只预览/选中；
+    - 根 LL 原生成员只认 presence=shown（全量 root payload 中 suppressed 深层节点不算）。
+    """
+    src = _src()
+    # destination 判据不再有 presentation-only 子图权威
+    assert "explicit_subgraph" not in src
+    assert "subgraphIds" not in src
+    assert "current.presentation?.subgraph_nodes || []).map(String).includes(targetId)" not in src
+    root_native = src[src.index("function multilevelRootNativeMember("):]
+    root_native = root_native[:root_native.index("function enterMultilevelRootLL(")]
+    assert 'String(node.presence) !== "shown"' in root_native
+    assert "hiddenByContainer" in root_native
+    assert "root?.presentation?.groups" in root_native
+    # 唯一导航入口：station-scoped extend target
+    assert "multilevelIncomingExtendEdge(targetId, stationEdgePool)" in src
+    assert "multilevelIncomingExtendEdge(node_id, stationEdgePool)" in src
+    # reference 不再导航；无权威入口 blocked，且 blocked 不进栈
+    assert 'destination: "reference_component"' not in src
+    assert 'reason: "no_authoritative_entry"' in src
+    assert 'if (destination.destination === "blocked") return false;' in src

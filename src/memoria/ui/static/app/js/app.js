@@ -2451,11 +2451,19 @@ async function call(fn, ...args) {
     const id = String(nodeId || "");
     if (!id) return false;
     const root = drill.stack[0];
-    if ((root?.vm?.nodes || []).some((n) => String(n?.id) === id)) return true;
-    const pres = root?.presentation || {};
-    if ((pres.names || {})[id]) return true;
-    if ((pres.files || {})[id]) return true;
-    return false;
+    // rev58：根 payload.vm 含全量节点（深层节点只是 suppressed），不能都算 LL 原生成员。
+    // root-native = 根站 presence=shown 且不被根容器节点折叠隐藏的顶层节点：
+    //   - 顶层 KP（node-002/003/004）与顶层容器组是 LL 直接可见成员；
+    //   - 容器组成员（node-001/005-010）在 LL 由容器表达，当前站不可直接点击，
+    //     从容器子站点击应走 extend/自身 leaf，而不是 ll_subgraph。
+    const node = (root?.vm?.nodes || []).find((n) => String(n?.id) === id);
+    if (!node || (node.presence && String(node.presence) !== "shown")) return false;
+    const hiddenByContainer = new Set();
+    for (const g of root?.presentation?.groups || []) {
+      if (!g?.container) continue;
+      for (const m of g.member_ids || []) hiddenByContainer.add(String(m));
+    }
+    return !hiddenByContainer.has(id);
   }
 
   /** rev57：回到/聚焦已有 LL 祖先站（reuse_ancestor），不新增第二份 LL；保留跳转小窗。 */
@@ -2536,11 +2544,12 @@ async function call(fn, ...args) {
   }
 
   /**
-   * rev53：目的地判定**单一函数**（nodeClick 与 enterMultilevelNode 共用）。
-   * - extend target（incomingEdge 非空）或显式 subgraph_nodes ⇒ association_leaf / one_hop；
-   * - extend source 不改变成员身份：有 group 归属 ⇒ blocked(native_member)；
-   * - 无 group 归属 ⇒ reference_component（reference 连通子图）；
-   * - 多归属（memberships > 1）⇒ blocked(multi_membership)，需显式选择，零禁用。
+   * rev53/rev58：目的地判定**单一函数**（nodeClick 与 enterMultilevelNode 共用）。
+   * - 唯一可导航权威：当前站 in-scope 的 extend target 入边（incomingEdge）⇒ association_leaf / one_hop；
+   * - presentation.subgraph_nodes 只作视觉/布局提示，**不是**导航权威；
+   * - reference 边绝不产生导航（无 extend 入边只预览/选中，blocked:no_authoritative_entry）；
+   * - 根 LL 原生成员：LL root 点击 blocked(native_member)，深层点击 ll_subgraph；
+   * - extend source 不改成员身份；多归属 blocked(multi_membership)，零禁用。
    */
   function multilevelResolveDestination(node, incomingEdge, dimension, memberships) {
     const id = String(node?.id || "");
@@ -2549,10 +2558,7 @@ async function call(fn, ...args) {
     const base = { id, dimension: dim, memberships: owners };
     if (!id) return { ...base, destination: "blocked", reason: "no_node" };
     if (owners.length > 1) return { ...base, destination: "blocked", reason: "multi_membership" };
-    // 显式 subgraph 入口优先（如 010/011/012/013 的自身 leaf）。
-    if (node?.explicit_subgraph) {
-      return { ...base, destination: "association_leaf", role: "one_hop" };
-    }
+    // rev58：presentation.subgraph_nodes 只是视觉/布局提示，不是导航权威（不得造 leaf）。
     // rev57：根 LL 原生成员——在本站（LL root）点击不导航；在更深站点击目的地是 LL
     // （不是普通 association leaf），与 004→002/012→002 的 extend 入边无关。
     if (node?.root_native) {
@@ -2569,8 +2575,9 @@ async function call(fn, ...args) {
     if (incomingEdge) {
       return { ...base, destination: "association_leaf", role: "one_hop", edge: incomingEdge };
     }
+    // rev58：reference 边绝不产生导航；无 in-scope extend 入边且非 LL 原生成员时只预览/选中。
     if (owners.length === 0) {
-      return { ...base, destination: "reference_component", role: "member" };
+      return { ...base, destination: "blocked", reason: "no_authoritative_entry", role: "member" };
     }
     return { ...base, destination: "blocked", reason: "native_member", role: "member" };
   }
@@ -2600,7 +2607,6 @@ async function call(fn, ...args) {
     // rev53：目的地判定与 nodeClick 共用同一个 resolveDestination 单一函数。
     // rev57：extend 入边只取当前站作用域（stationEdgePool），根 payload 深层边不得给
     // 当前站节点判 one-hop（LL root 的 node-002 不因 012→002 被判 association）。
-    const isExplicitSubgraph = (current.presentation?.subgraph_nodes || []).map(String).includes(targetId);
     const incomingEdge = multilevelIncomingExtendEdge(targetId, stationEdgePool);
     const memberships = multilevelStationMemberships(
       targetId, current, state.graphMultilevel?.payload?.presentation
@@ -2608,7 +2614,6 @@ async function call(fn, ...args) {
     const destination = multilevelResolveDestination(
       {
         ...(byId.get(targetId) || { id: targetId }),
-        explicit_subgraph: isExplicitSubgraph,
         root_native: multilevelRootNativeMember(targetId),
         is_root_station: drill.stack.length === 1,
       },
@@ -2624,13 +2629,7 @@ async function call(fn, ...args) {
     // 唯一 bridge_return 返回入口（bridge 与 ghost/background 互斥）。
     const forceBridgeReturn = !!(current.returnViaBridge
       && current.focusNodeId && byId.has(String(current.focusNodeId)));
-    const referenceComponent = multilevelReferenceComponent(targetId, current);
-    if (destination.destination === "reference_component") {
-      if (referenceComponent.size > 1) {
-        return enterMultilevelReferenceComponent(targetId, referenceComponent, current, mounted, drill, host);
-      }
-      return false;
-    }
+    // rev58：reference 连通分量不再作为导航入口（仅预览/选中），避免 reference 边造 leaf。
     const neighborIds = new Set();
     const outgoingIds = [];
     const incomingIds = [];
@@ -3349,7 +3348,6 @@ async function call(fn, ...args) {
         openGraphEditorJumpPreview(node_id);
         // rev53：目的地判定**单一函数**（与 enterMultilevelNode 共用 resolveDestination）。
         // extend target/显式 subgraph ⇒ 可导航；extend source 不改成员身份；多归属禁用。
-        const subgraphIds = (multilevelPresentation().subgraph_nodes || []).map(String);
         const component = multilevelReferenceComponent(node_id, curEntry);
         const componentKey = multilevelComponentKey(component);
         const sameAsCurrentOrigin = !!curEntry && curEntry.originNodeId != null
@@ -3369,7 +3367,6 @@ async function call(fn, ...args) {
         const destination = multilevelResolveDestination(
           {
             ...nodeRecord,
-            explicit_subgraph: subgraphIds.includes(String(node_id)),
             root_native: multilevelRootNativeMember(node_id),
             is_root_station: !!drill && drill.stack.length === 1,
           },
