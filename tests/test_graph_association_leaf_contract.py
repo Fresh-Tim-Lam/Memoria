@@ -241,3 +241,68 @@ def test_structural_root_identity_and_authoritative_memberships() -> None:
     assert "return [];" in memb
     assert "multilevelStationMemberships(targetId)" in src
     assert "multilevelStationMemberships(node_id)" in src
+
+def test_canonical_name_no_id_fallback_placeholder_and_single_source() -> None:
+    """rev60（RULE-NAME）：单一 resolver；无权威名用占位，不把 id 当显示名。
+
+    - 顺序：root payload 权威 node.name/label（含 root presentation.names）→ 当前站 node.name/label
+      → 明确占位 `MULTILEVEL_UNNAMED_NAME` + 一次性 console.warn({debugId})；
+    - 禁止 `|| id` / `return id`；id 只进 debugId/evidence，不进 title/label/name；
+    - component/group/node/leaf/root builder 与 title/crumb/hint/小窗共用 resolver；
+    - apply 时按 entry.vm.nodes 归一化 names，保证同 id 全站同名。
+    """
+    import re
+    src = _src()
+    assert 'const MULTILEVEL_UNNAMED_NAME = "未命名知识点";' in src
+    assert "let multilevelUnnamedWarned = false;" in src
+    assert "console.warn(\"[graph-multilevel] unnamed node lacks authoritative name\", { debugId: id });" in src
+    resolver = src[src.index("function multilevelCanonicalName("):]
+    resolver = resolver[:resolver.index("function multilevelStationEdgePool(")]
+    assert "return id;" not in resolver
+    assert "MULTILEVEL_UNNAMED_NAME" in resolver
+    assert "rootPayload.presentation?.names" in resolver
+    assert "state.graphMultilevel?.presentation?.names" in resolver
+    # 单一来源接入所有显示面
+    assert "names[nid] = multilevelCanonicalName(nid);" in src
+    assert "names[id] = multilevelCanonicalName(id);" in src
+    assert "title: multilevelCanonicalName(id)" in src
+    assert "const title = multilevelCanonicalName(targetId);" in src
+    assert "const name = multilevelCanonicalName(id);" in src
+    assert "function multilevelNodeName(nodeId) {" in src and "return multilevelCanonicalName(nodeId);" in src
+    assert "name: multilevelCanonicalName(nodeId)," in src
+    # apply 归一化：同一 id 在所有 station 用同一 canonical name
+    assert "for (const n of entry.vm.nodes)" in src
+    assert "names[nid] = multilevelCanonicalName(nid);" in src
+    # 全仓（app.js）不再有名称 id 兜底
+    assert not re.search(r"names\[[^\]]+\]\s*=\s*[^;\n]*\|\|\s*(?:String\()?\s*(?:nid|id)\b", src)
+    assert re.search(r"(?<!if \(!id\) )return\s+id\s*;", src) is None
+    # debugId 只在 warning/evidence，不进入显示字段
+    assert 'debugId: id' in src
+    assert 'return id' not in resolver
+
+def test_enter_group_uses_vm_authority_not_presentation_member_ids() -> None:
+    """rev61：enterMultilevelGroup 的成员/边来自 VM 权威，presentation 仅视觉候选。
+
+    - enterMultilevelGroup 函数体内不得出现 `member_ids`（presentation member -> 成员语义）；
+    - 候选成员必须经 `multilevelVmScopedGroupMembers()` 用当前站 vm.nodes/contain 边过滤；
+    - 子组投影走视觉 helper，不参与成员权威；
+    - 无权威 VM 成员时 preview/blocked，不压空 leaf（无 emptyGroup 特判）。
+    """
+    src = _src()
+    enter_start = src.index("function enterMultilevelGroup(")
+    enter = src[enter_start:]
+    enter = enter[:enter.index("\n  function ", 10)]
+    assert "member_ids" not in enter
+    assert "multilevelGroupMembers(current.presentation, groupId)" in enter
+    assert "multilevelVmScopedGroupMembers(current, candidateMembers)" in enter
+    assert "multilevelVisualChildGroupsForStation(" in enter
+    assert "lastBlockedReason = \"group_station_no_authoritative_members\"" in enter
+    assert "emptyGroup" not in src
+    vm_scope = src[src.index("function multilevelVmScopedGroupMembers("):]
+    vm_scope = vm_scope[:vm_scope.index("function multilevelVisualChildGroupsForStation(")]
+    assert "entry?.vm?.nodes" in vm_scope
+    assert 'String(edge?.type || "") !== "contain"' in vm_scope
+    assert "vmIds.has(id)" in vm_scope
+    visual = src[src.index("function multilevelVisualChildGroupsForStation("):]
+    visual = visual[:visual.index("function multilevelCollapsedMemberGroupMap(")]
+    assert "member_ids" in visual  # 仅视觉子组投影

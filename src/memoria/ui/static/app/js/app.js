@@ -1738,7 +1738,7 @@ async function call(fn, ...args) {
         {
           file: node.file,
           kp_id: node.kp_id || node.id,
-          name: node.name || node.label || node.id,
+          name: multilevelCanonicalName(node.id),
         },
         { source: "graph" }
       );
@@ -1862,7 +1862,7 @@ async function call(fn, ...args) {
     const pres = state.graphMultilevel?.presentation || {};
     const file = pres.files?.[id] || null;
     if (!file) return false;
-    const name = pres.names?.[id] || id;
+    const name = multilevelCanonicalName(id);
     const host = $("#graph-2d-multilevel-root") || $("#graph-2d-root") || document.body;
     const canvas = host.querySelector("canvas") || host;
     const rect = canvas.getBoundingClientRect();
@@ -1901,6 +1901,59 @@ async function call(fn, ...args) {
     };
     add(groupId);
     return out;
+  }
+
+  /**
+   * rev61：presentation group 成员只作**视觉候选**；进入 group 站的成员必须再由当前站 VM 过滤。
+   * 若 VM 提供 contain(structural) 边，则其端点作为派生 contain 成员纳入（权威派生）。
+   */
+  function multilevelVmScopedGroupMembers(entry, candidateIds) {
+    const out = new Set();
+    const vmIds = new Set((entry?.vm?.nodes || []).map((n) => String(n.id)));
+    for (const raw of candidateIds || []) {
+      const id = String(raw);
+      if (vmIds.has(id)) out.add(id);
+    }
+    for (const edge of entry?.vm?.edges || []) {
+      if (String(edge?.type || "") !== "contain") continue;
+      const ends = multilevelEdgeEnds(edge);
+      if (!ends) continue;
+      if (vmIds.has(String(ends.source))) out.add(String(ends.source));
+      if (vmIds.has(String(ends.target))) out.add(String(ends.target));
+    }
+    return out;
+  }
+
+  /** 视觉子组：只把 presentation child group 投影给子站显示；成员交集仍由 VM 作用域决定。 */
+  function multilevelVisualChildGroupsForStation(presentation, groupId, members) {
+    return multilevelChildGroups(presentation, groupId)
+      .map((cg) => ({ ...cg, member_ids: (cg.member_ids || []).filter((id) => members.has(String(id))) }))
+      .filter((cg) => cg.member_ids.length || cg.container || cg.empty_container);
+  }
+
+  /** 视觉映射：折叠容器成员 -> group:<gid>（仅背景边端点映射，不构造站内成员）。 */
+  function multilevelCollapsedMemberGroupMap(groups, renderer) {
+    const hiddenToGroup = new Map();
+    for (const item of groups || []) {
+      if (!item.container) continue;
+      const collapsed = renderer && renderer.isGroupCollapsed
+        ? renderer.isGroupCollapsed(item.group_id)
+        : true;
+      if (!collapsed) continue;
+      for (const m of item.member_ids || []) hiddenToGroup.set(String(m), `group:${String(item.group_id)}`);
+    }
+    return hiddenToGroup;
+  }
+
+  /** 视觉：折叠组的成员位置/数量（只用于 ghost 位置与半径，不构造站内成员）。 */
+  function multilevelGroupVisualSnapshot(group, posMap) {
+    const memberPositions = (group?.member_ids || [])
+      .map((id) => posMap.get(String(id)))
+      .filter(Boolean);
+    return {
+      memberPositions,
+      memberCount: memberPositions.length || (group?.member_ids || []).length,
+    };
   }
 
   function multilevelChildGroups(presentation, groupId) {
@@ -2031,6 +2084,15 @@ async function call(fn, ...args) {
       entry.backgroundEdges = [];
       entry.backgroundLayers = [];
     }
+    // rev60：所有站点 apply 前补齐 canonical names（根/组/leaf/component 同一 id 同名）。
+    if (entry.presentation && Array.isArray(entry.vm?.nodes)) {
+      const names = { ...(entry.presentation.names || {}) };
+      for (const n of entry.vm.nodes) {
+        const nid = String(n?.id || "");
+        if (nid) names[nid] = multilevelCanonicalName(nid);
+      }
+      entry.presentation = { ...entry.presentation, names };
+    }
     g.presentation = entry.presentation;
     mounted.setPresentation(entry.presentation);
     mounted.setFocusNode(entry.focusNodeId || null);
@@ -2124,6 +2186,16 @@ async function call(fn, ...args) {
     return `${ids.size}:${[...ids].sort().join('|')}`;
   }
 
+  /** 视觉/布局用途的 group 列表/查表（不参与 membership/目的地判定）。 */
+  function multilevelVisualGroups(presentation) {
+    return Array.isArray(presentation?.groups) ? presentation.groups : [];
+  }
+
+  function multilevelVisualGroupById(presentation, groupId) {
+    return multilevelVisualGroups(presentation)
+      .find((x) => String(x.group_id) === String(groupId)) || null;
+  }
+
   function enterMultilevelGroup(groupId) {
     const g = state.graphMultilevel;
     const mounted = g?.mounted;
@@ -2139,19 +2211,23 @@ async function call(fn, ...args) {
     const returnSeed = originSceneNode
       ? { [originSceneId]: { x: originSceneNode.x, y: originSceneNode.y } }
       : null;
-    const groups = Array.isArray(current.presentation?.groups) ? current.presentation.groups : [];
-    const group = groups.find((x) => String(x.group_id) === String(groupId));
+    const groups = multilevelVisualGroups(current.presentation);
+    const group = groups.find((x) => String(x.group_id) === String(groupId)) || null;
     if (!group) return false;
     // 2026-11-15（人）：已在该簇自己的站内时，再点这个簇节点应返回上一站，
     // 而不是把同一个空簇再压一层。
     if (String(current.groupId || "") === String(groupId)) return backMultilevelView();
-    const members = multilevelGroupMembers(current.presentation, groupId);
+    // presentation group 只提供视觉候选；成员资格必须由当前站 VM 权威过滤/contain 派生。
+    const candidateMembers = multilevelGroupMembers(current.presentation, groupId);
+    const members = multilevelVmScopedGroupMembers(current, candidateMembers);
     const nodes = (current.vm?.nodes || [])
       .filter((n) => members.has(String(n.id)))
       .map((n) => ({ ...n, presence: "shown" }));
-    // 2026-11-15（人）：簇节点也必须能进入自己的子图，哪怕簇里什么都没有。
-    // 空簇不造伪节点：把簇自身作为唯一展示节点（group 自身进 childPresentation）。
-    const emptyGroup = nodes.length === 0;
+    // 无权威 VM 成员 ⇒ 不造空 leaf：只预览/blocked（调用方已先打开小窗）。
+    if (!nodes.length) {
+      state.graphMultilevel.lastBlockedReason = "group_station_no_authoritative_members";
+      return false;
+    }
     const edges = [];
     const crossEdges = [];
     for (const e of current.vm?.edges || []) {
@@ -2162,10 +2238,7 @@ async function call(fn, ...args) {
       if (a && b) edges.push({ ...e, presence: "shown" });
       else if (a || b) crossEdges.push({ ...e, presence: "shown" });
     }
-    const childGroups = multilevelChildGroups(current.presentation, groupId)
-      .map((cg) => ({ ...cg, member_ids: (cg.member_ids || []).filter((id) => members.has(String(id))) }))
-      .filter((cg) => cg.member_ids.length || cg.container || cg.empty_container);
-    if (emptyGroup) childGroups.push({ ...group, member_ids: [] });
+    const childGroups = multilevelVisualChildGroupsForStation(current.presentation, groupId, members);
     const childPresentation = { ...current.presentation, groups: childGroups };
     // rev47：子站保留与本站成员/子簇相关的 presentation 连线（如 node-001→子簇 L0_1_C1）；
     // 父站 L0_1 组身份映射为子站 hub 节点（node-001），其余父站连线不带入。
@@ -2199,15 +2272,7 @@ async function call(fn, ...args) {
       .map((n) => ({ ...n, depth: bgDepth }));
     // rev38：同时抓上一站 visible edges（数据边 + presentation links），随快照进入子站背景层。
     // 端点映射：被折叠进容器的成员 → group:<gid>；入口组 L0_1 → ghost:A（保留 ghost A 的跨层语义）。
-    const hiddenToGroup = new Map();
-    for (const g of groups) {
-      if (!g.container) continue;
-      const collapsed = mounted.renderer && mounted.renderer.isGroupCollapsed
-        ? mounted.renderer.isGroupCollapsed(g.group_id)
-        : true;
-      if (!collapsed) continue;
-      for (const m of g.member_ids || []) hiddenToGroup.set(String(m), `group:${String(g.group_id)}`);
-    }
+    const hiddenToGroup = multilevelCollapsedMemberGroupMap(groups, mounted.renderer);
     const mapEdgeEnd = (id) => {
       const s = String(id);
       if (s === entrySceneId) return "ghost:A";
@@ -2240,14 +2305,13 @@ async function call(fn, ...args) {
     // 快照里只有折叠组节点 `group:<gid>`。此时幽灵位置取该组节点坐标；只有父视图确实
     // 展开了组、存在成员位置时，才退回成员质心（旧行为）。
     const groupNodePos = posMap.get(`group:${String(groupId)}`);
-    const memberPositions = (group.member_ids || [])
-      .map((id) => posMap.get(String(id)))
-      .filter(Boolean);
+    const groupVisual = multilevelGroupVisualSnapshot(group, posMap);
+    const memberPositions = groupVisual.memberPositions;
     const ghostAnchor = groupNodePos || (memberPositions.length ? {
       x: memberPositions.reduce((a, p) => a + p.x, 0) / memberPositions.length,
       y: memberPositions.reduce((a, p) => a + p.y, 0) / memberPositions.length,
     } : null);
-    const ghostMemberCount = memberPositions.length || (group.member_ids || []).length;
+    const ghostMemberCount = groupVisual.memberCount;
     const ghost = ghostAnchor ? {
       x: ghostAnchor.x,
       y: ghostAnchor.y,
@@ -2262,13 +2326,11 @@ async function call(fn, ...args) {
       crumb: multilevelShortCrumb(title),
       path: [...current.path, title],
       snapshot: null,
-      // 空簇站：只渲染簇节点本身，不带上一站背景/幽灵。
-      backgroundGhost: emptyGroup ? null : ghost,
-      backgroundSnapshot: emptyGroup ? [] : backgroundSnapshot,
-      backgroundEdges: emptyGroup ? [] : backgroundEdges,
+      backgroundGhost: ghost,
+      backgroundSnapshot,
+      backgroundEdges,
       groupId: String(groupId),
-      // 点击簇产生导航：空簇 station 中显示的就是这个簇节点本身，保持空心。
-      hollowNodeId: emptyGroup ? `group:${String(groupId)}` : null,
+      hollowNodeId: null,
       crossEdges: crossEdges.length,
       focusNodeId: childFocusId,
       originNodeId: mounted.renderer._selectedId || null,
@@ -2276,7 +2338,7 @@ async function call(fn, ...args) {
       returnSeed,
     };
     // 点击的簇节点留在原视图位置；子图入口节点钉在那里，其他节点自由排布。
-    const anchorId = emptyGroup ? originSceneId : childFocusId;
+    const anchorId = childFocusId;
     const anchor = originSceneNode && anchorId
       ? { id: String(anchorId), x: originSceneNode.x, y: originSceneNode.y }
       : null;
@@ -2373,7 +2435,7 @@ async function call(fn, ...args) {
       const n = nodePool.find((x) => String(x.id) === nid) || {};
       degrees[nid] = Number(curDegrees[nid] || rootDegrees[nid] || 0);
       files[nid] = String(curFiles[nid] || rootFiles[nid] || "");
-      names[nid] = multilevelCanonicalName(nid) || String(curNames[nid] || rootNames[nid] || n.name || n.label || nid);
+      names[nid] = multilevelCanonicalName(nid);
     }
     const presentation = {
       degrees,
@@ -2392,9 +2454,9 @@ async function call(fn, ...args) {
     const nextEntry = {
       vm: { ...current.vm, nodes, edges },
       presentation,
-      title: names[id] || id,
-      crumb: multilevelShortCrumb(names[id] || id),
-      path: [...(current.path || []), names[id] || id],
+      title: multilevelCanonicalName(id),
+      crumb: multilevelShortCrumb(multilevelCanonicalName(id)),
+      path: [...(current.path || []), multilevelCanonicalName(id)],
       snapshot: null,
       focusNodeId: id,
       originNodeId: id,
@@ -2419,34 +2481,42 @@ async function call(fn, ...args) {
     return true;
   }
 
+  /** 无权威名称时的明确占位（显示层绝不使用 id）。 */
+  const MULTILEVEL_UNNAMED_NAME = "未命名知识点";
+  let multilevelUnnamedWarned = false;
+
+  function _multilevelAuthoritativeName(node, id) {
+    const own = String(node?.name || node?.label || "").trim();
+    return own && own !== id ? own : "";
+  }
+
   /**
-   * rev57：**单一规范名称解析**（所有 station builder 共用）。
-   * KP 以根 payload 的 node.name/label 为权威；presentation.names 只做补充，
-   * 绝不能把有名字的 KP 显示成 id（同 id 在 LL/深层站必须同名）。
+   * rev60：**单一规范名称解析**（所有 station builder / title / crumb / hint / 小窗共用）。
+   * 顺序：
+   *   1) 根 payload 权威字段：node.name/label -> root presentation.names（后端 KP.name 投影）
+   *   2) 当前 payload/station 的 node.name/label -> 当前 presentation.names
+   *   3) 明确占位 `MULTILEVEL_UNNAMED_NAME` + 一次性 console.warn（带 debugId）
+   * 禁止 `|| id` / `return id`；id 只能作为 debugId/evidence 字段，不进入显示名称。
    */
   function multilevelCanonicalName(nodeId) {
     const id = String(nodeId || "");
-    if (!id) return id;
+    if (!id) return "";
     const rootPayload = state.graphMultilevel?.payload || {};
-    const nodePools = [
-      ...(rootPayload.vm?.nodes || []),
-      ...(state.graphMultilevel?.vm?.nodes || []),
-    ];
-    for (const n of nodePools) {
-      if (String(n?.id || "") !== id) continue;
-      const own = String(n?.name || n?.label || "").trim();
-      if (own && own !== id) return own;
-      break;
+    const rootNode = (rootPayload.vm?.nodes || []).find((n) => String(n?.id) === id) || null;
+    const rootOwn = _multilevelAuthoritativeName(rootNode, id);
+    if (rootOwn) return rootOwn;
+    const rootName = String(rootPayload.presentation?.names?.[id] || "").trim();
+    if (rootName && rootName !== id) return rootName;
+    const currentNode = (state.graphMultilevel?.vm?.nodes || []).find((n) => String(n?.id) === id) || null;
+    const curOwn = _multilevelAuthoritativeName(currentNode, id);
+    if (curOwn) return curOwn;
+    const curName = String(state.graphMultilevel?.presentation?.names?.[id] || "").trim();
+    if (curName && curName !== id) return curName;
+    if (!multilevelUnnamedWarned && typeof console !== "undefined" && typeof console.warn === "function") {
+      multilevelUnnamedWarned = true;
+      console.warn("[graph-multilevel] unnamed node lacks authoritative name", { debugId: id });
     }
-    const namePools = [
-      rootPayload.presentation?.names || {},
-      state.graphMultilevel?.presentation?.names || {},
-    ];
-    for (const pool of namePools) {
-      const v = String(pool?.[id] || "").trim();
-      if (v && v !== id) return v;
-    }
-    return id;
+    return MULTILEVEL_UNNAMED_NAME;
   }
 
   /** rev57：站点作用域的权威边池——extend 入边只取当前站 VM 内的边，不用根 payload 深层边。 */
@@ -2816,7 +2886,7 @@ async function call(fn, ...args) {
     const returnSeed = targetSceneNode
       ? { [targetId]: { x: targetSceneNode.x, y: targetSceneNode.y } }
       : null;
-    const title = names[targetId] || targetId;
+    const title = multilevelCanonicalName(targetId);
     const nextEntry = {
       vm: { ...current.vm, nodes, edges: visibleEdges },
       presentation,
@@ -3105,7 +3175,7 @@ async function call(fn, ...args) {
           .map((n) => String(n.id))
           .filter((nid) => nid === id || nid.startsWith(`${chapterPrefix}-`));
         groups.push({
-          group_id: gid, parent_id: "", file: "", section: names[id] || n.label || id,
+          group_id: gid, parent_id: "", file: "", section: multilevelCanonicalName(id),
           member_ids: allChapterNodes, presentation_only: true,
         });
       }
@@ -3120,7 +3190,7 @@ async function call(fn, ...args) {
       const gid = `hier:section:${id}`;
       sectionGroup.set(id, gid);
       groups.push({
-        group_id: gid, parent_id: parent, file: "", section: names[id] || n.label || id,
+        group_id: gid, parent_id: parent, file: "", section: multilevelCanonicalName(id),
         member_ids: [...descendants(id)], presentation_only: true,
       });
     }
@@ -3136,7 +3206,7 @@ async function call(fn, ...args) {
       }
       if (!parent) continue;
       groups.push({
-        group_id: `hier:subsection:${id}`, parent_id: parent, file: "", section: names[id] || n.label || id,
+        group_id: `hier:subsection:${id}`, parent_id: parent, file: "", section: multilevelCanonicalName(id),
         member_ids: [...descendants(id)], presentation_only: true,
       });
     }
@@ -3201,10 +3271,7 @@ async function call(fn, ...args) {
   }
 
   function multilevelNodeName(nodeId) {
-    const name = multilevelPresentation().names?.[nodeId];
-    if (name) return name;
-    const node = state.graphMultilevel?.vm?.nodes?.find((n) => String(n.id) === String(nodeId));
-    return node?.label || nodeId;
+    return multilevelCanonicalName(nodeId);
   }
 
   function multilevelShortCrumb(raw) {
@@ -3224,8 +3291,8 @@ async function call(fn, ...args) {
     const file = meta.files?.[nodeId] || "";
     return {
       id: node.id,
-      name: meta.names?.[nodeId] || node.label || node.id,
-      label: node.label || node.id,
+      name: multilevelCanonicalName(nodeId),
+      label: multilevelCanonicalName(nodeId),
       file,
       range_ok: node.range_ok !== false,
       description: meta.descriptions?.[nodeId] || "",
@@ -10365,7 +10432,7 @@ async function call(fn, ...args) {
         typeof deg === "number" && Number.isFinite(deg) ? T("graph.hover.degree", { n: deg }) : "";
       hint.innerHTML = MemoriaGraphLabels.resolveNodeHoverHtml(node, { degreeText });
     } else {
-      hint.textContent = `${node.name || node.label || node.id} · ${node.file || ""}`;
+      hint.textContent = `${multilevelCanonicalName(node.id)} · ${node.file || ""}`;
     }
   }
 

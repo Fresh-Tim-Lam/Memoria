@@ -73,6 +73,8 @@ class RuleResult:
     severity: str
     status: str = STATUS_PASS
     findings: list[Finding] = field(default_factory=list)
+    # Non-gating observations (e.g. presentation reads that are purely visual/layout).
+    notes: list[dict] = field(default_factory=list)
 
 
 def _rel(path: Path) -> str:
@@ -152,6 +154,23 @@ def check_rule_name(js_roots: Sequence[Path]) -> RuleResult:
     )
     # `if (!id) return id;` is an input guard (empty id), not a display fallback: drop it.
     result.findings.extend(f for f in return_expr if "if (!id) return id;" not in f.evidence)
+    # `... || id` fallback inside a name resolver is a display-name violation even when the
+    # expression is not a bare `return id` (e.g. `return nameById[id] || id`).
+    name_fallback = re.compile(r"\|\|\s*(?:id|nid)\b")
+    for root in js_roots:
+        for path in _iter_files(root, (".js", ".mjs")):
+            text = read_js_code(path)
+            for match in name_fallback.finditer(text):
+                line_start = text.rfind("\n", 0, match.start()) + 1
+                line_end = text.find("\n", match.end())
+                line = text[line_start:line_end if line_end >= 0 else len(text)]
+                function_name = containing_js_function(text, match.start()) or ""
+                in_name_context = bool(re.search(r"(?i)name|canonical", function_name)) or "names[" in line
+                if not in_name_context:
+                    continue
+                add(result.findings, "RULE-NAME", STATUS_PARTIAL, path, line_of(text, match.start()),
+                    f"名称解析存在 `|| id` 兜底：{line.strip()[:160]}",
+                    "禁止用 id 兜底展示名；无 name/label 时必须显式占位并报 warning。")
     singleton = scan_js_pattern(
         "RULE-NAME", STATUS_PARTIAL, js_roots,
         r"function\s+multilevelCanonicalName\s*\(",
@@ -297,41 +316,104 @@ def _js_function_block(text: str, name: str) -> tuple[int, int] | None:
     return None
 
 
+def _all_js_functions(text: str) -> list[tuple[str, int, int]]:
+    """(name, start_offset, end_offset) for every `function name(...) { ... }` block."""
+    out: list[tuple[str, int, int]] = []
+    for match in re.finditer(r"function\s+([A-Za-z0-9_$]+)\s*\([^)]*\)\s*\{", text):
+        start = match.end() - 1
+        depth = 0
+        end = None
+        for index in range(start, len(text)):
+            char = text[index]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    end = index
+                    break
+        if end is not None:
+            out.append((match.group(1), start, end))
+    return out
+
+
+def containing_js_function(text: str, offset: int) -> str | None:
+    """Innermost enclosing JS function name for an offset, or None at top level."""
+    best: tuple[str, int] | None = None
+    for name, start, end in _all_js_functions(text):
+        if start <= offset <= end and (best is None or end - start < best[1]):
+            best = (name, end - start)
+    return best[0] if best else None
+
+
 def check_rule_presentation(js_roots: Sequence[Path]) -> RuleResult:
     result = RuleResult("RULE-PRESENTATION", RULES["RULE-PRESENTATION"])
-    # FAIL only where presentation actually creates semantics: the membership/root-native/
-    # destination builders. Other presentation.groups reads are visual/layout candidates and
-    # are reported PARTIAL for manual confirmation (must not be widened to PASS).
-    semantic_functions = ("multilevelStationMemberships", "multilevelRootNativeMember",
-                          "multilevelResolveDestination")
+    # Precision (requirement 3): a presentation read is FAIL only when it feeds semantics
+    # (membership / destination / presence / station membership). Pure visual/layout reads are
+    # recorded as non-gating notes and must NOT become PARTIAL. Unknown contexts stay PARTIAL
+    # (conservative), never silently PASS.
+    semantic_function = re.compile(r"(?i)(membership|destination|presence|rootnative|enter.*group)")
+    visual_function = re.compile(
+        r"(?i)(group|child|presentation|highest|visible|render|layout|draw|paint|label|scene|hint|"
+        r"referencecomponent|entermultilevelnode)")
     presentation_use = re.compile(r"presentation\??\.groups|presentation\??\.subgraph_nodes")
+    # Semantic-flow check: a builder may read the visual group through a helper, then use its
+    # member_ids to construct station nodes/edges (presentation members -> semantics). That is
+    # still a RULE-PRESENTATION violation even though the literal `presentation.groups` read
+    # happens inside a visual helper.
+    semantic_builder = re.compile(r"(?i)(enter.*group|membership|destination|rootnative|presence)")
+    member_flow = re.compile(r"member_ids")
+    station_flow = re.compile(r"vm\??\.nodes|vm\??\.edges|nodes\.filter|destination")
     for root in js_roots:
         for path in _iter_files(root, (".js", ".mjs")):
             text = read_js_code(path)
-            covered_spans: list[tuple[int, int]] = []
-            for function_name in semantic_functions:
-                span = _js_function_block(text, function_name)
-                if span is None:
+            for function_name, start, end in _all_js_functions(text):
+                if not semantic_builder.search(function_name):
                     continue
-                covered_spans.append(span)
-                block = text[span[0]:span[1] + 1]
-                for match in presentation_use.finditer(block):
-                    offset = span[0] + match.start()
-                    add(result.findings, "RULE-PRESENTATION", STATUS_FAIL, path, line_of(text, offset),
-                        f"{function_name}() 让 presentation 生成语义（{match.group(0)}）",
-                        "presentation 只做视觉/布局；membership/根原生/目的地必须来自权威字段或派生 contain。")
+                block = text[start:end + 1]
+                if member_flow.search(block) and station_flow.search(block):
+                    add(result.findings, "RULE-PRESENTATION", STATUS_FAIL, path, line_of(text, start),
+                        f"{function_name}() 用 presentation group 的 member_ids 构造站内 nodes/edges（成员语义）",
+                        "presentation 只做视觉/布局；子站成员/边必须来自当前站权威成员数据或派生 contain。")
             for match in presentation_use.finditer(text):
-                if any(span[0] <= match.start() <= span[1] for span in covered_spans):
+                function_name = containing_js_function(text, match.start()) or ""
+                line_no = line_of(text, match.start())
+                field_name = match.group(0)
+                if semantic_function.search(function_name) and "groups" in field_name:
+                    add(result.findings, "RULE-PRESENTATION", STATUS_FAIL, path, line_no,
+                        f"{function_name}() 让 presentation.groups 生成成员/目的地语义",
+                        "presentation 只做视觉/布局；membership/根原生/目的地必须来自权威字段或派生 contain。")
                     continue
-                add(result.findings, "RULE-PRESENTATION", STATUS_PARTIAL, path, line_of(text, match.start()),
-                    f"presentation 字段被读取（需确认只作视觉/布局）：{match.group(0)}",
-                    "逐一确认该读取不参与 memberships/导航；需要语义时改用权威字段。")
+                if path.parent.name == "graph-multilevel" or visual_function.search(function_name):
+                    result.notes.append({
+                        "kind": "presentation-visual-read",
+                        "rule_id": "RULE-PRESENTATION",
+                        "file": _rel(path), "line": line_no,
+                        "function": function_name or None, "field": field_name,
+                    })
+                    continue
+                add(result.findings, "RULE-PRESENTATION", STATUS_PARTIAL, path, line_no,
+                    f"presentation 读取上下文未分类（需人工确认非语义）：{field_name} @ {function_name or 'top-level'}",
+                    "确认只作视觉/布局；若进入 membership/destination/presence 必须改权威字段。")
     result.findings.append(Finding(
         "RULE-PRESENTATION", RULES["RULE-PRESENTATION"], STATUS_SKIP, _rel(js_roots[0]), None,
         "权威 memberships/subgraph_ref 后端未交付：presentation->语义的负向断言只能部分启用",
         "后端交付权威字段后，启用 'presentation 不得生成 memberships/导航' 的严格断言。",
     ))
-    result.status = STATUS_FAIL if any(f.status == STATUS_FAIL for f in result.findings) else STATUS_PARTIAL
+    if not any(f.status in {STATUS_FAIL, STATUS_PARTIAL} for f in result.findings):
+        result.findings.append(Finding(
+            "RULE-PRESENTATION", RULES["RULE-PRESENTATION"], STATUS_PASS, _rel(js_roots[0]), None,
+            f"presentation 静态读取仅视觉/布局（{len(result.notes)} 处，语义读取 0 处）",
+            "保持：presentation 只做视觉/布局；语义读取必须用权威字段。",
+        ))
+    if any(f.status == STATUS_FAIL for f in result.findings):
+        result.status = STATUS_FAIL
+    elif any(f.status == STATUS_PARTIAL for f in result.findings):
+        result.status = STATUS_PARTIAL
+    elif any(f.status == STATUS_PASS for f in result.findings):
+        result.status = STATUS_PASS
+    else:
+        result.status = STATUS_SKIP
     return result
 
 
@@ -433,16 +515,23 @@ def check_rule_test(js_roots: Sequence[Path]) -> RuleResult:
                 f"必需 fixture/测试缺失：{_rel(path)}",
                 "每条规则必须有静态机检 + 真机 fixture；补齐后再声称规则 PASS。")
     rule_fixtures = {
-        "RULE-NO-ID-SPECIAL": REPO_ROOT / "artifacts/agent/verify/graph/dev-rules-rename-fixture.json",
-        "RULE-PRESENTATION": REPO_ROOT / "artifacts/agent/verify/graph/dev-rules-presentation-fixture.json",
-        "RULE-SCOPE": REPO_ROOT / "artifacts/agent/verify/graph/dev-rules-root-edge-fixture.json",
-        "RULE-NAME": REPO_ROOT / "artifacts/agent/verify/graph/dev-rules-name-consistency.json",
+        "NAME-RENAME": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/NAME-RENAME.json",
+        "NAME-CONSISTENCY": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/NAME-CONSISTENCY.json",
+        "PRESENTATION-NO-MEMBERSHIP": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/PRESENTATION-NO-MEMBERSHIP.json",
+        "ROOT-EDGE-SCOPE": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/ROOT-EDGE-SCOPE.json",
     }
     missing = [name for name, path in rule_fixtures.items() if not path.exists()]
     if missing:
-        add(result.findings, "RULE-TEST", STATUS_PARTIAL, Path("artifacts/agent/verify/graph"), None,
-            f"新增规则真机 fixture 尚未建立：{', '.join(missing)}",
-            "按 dev-rules §3 注册表补 4 类 fixture（改名/名称一致性/presentation/root edge）。")
+        add(result.findings, "RULE-TEST", STATUS_PARTIAL, "artifacts/agent/graph-parity-tests/dev-rules-fixtures", None,
+            f"规则 fixture 尚未建立：{', '.join(missing)}",
+            "按 dev-rules §3 注册表补四类 fixture（改名/名称一致性/presentation/root edge）。")
+    else:
+        result.findings.append(Finding(
+            "RULE-TEST", RULES["RULE-TEST"], STATUS_PASS, "artifacts/agent/graph-parity-tests/dev-rules-fixtures", None,
+            "四类规则 fixture + 可执行 runner 已建立（NAME-RENAME / NAME-CONSISTENCY / "
+            "PRESENTATION-NO-MEMBERSHIP / ROOT-EDGE-SCOPE）",
+            "保持 fixture 与 runner 同步；新增规则必须补静态机检 + 真机 fixture。",
+        ))
     static_checks = REPO_ROOT / "scripts/verify/check_graph_agent_rules.py"
     pytest_gate = REPO_ROOT / "tests/graph/test_graph_agent_dev_rules.py"
     for path, label in ((static_checks, "统一 checker"), (pytest_gate, "pytest 门禁")):
@@ -492,6 +581,11 @@ def run_checks(rule_ids: Sequence[str], js_src: Path, tool_src: Path, graph_src:
     for result in results:
         for finding in result.findings:
             summary[finding.status] = summary.get(finding.status, 0) + 1
+    pending_backend_rules = sorted({
+        finding.rule_id for result in results for finding in result.findings
+        if finding.status == STATUS_SKIP
+    })
+    visual_reads = [note for result in results for note in result.notes]
     return {
         "schema": "graph-agent-dev-rules-gate/v1",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -505,7 +599,15 @@ def run_checks(rule_ids: Sequence[str], js_src: Path, tool_src: Path, graph_src:
             **summary,
             "rule_fail": sorted(r.rule_id for r in results if r.status == STATUS_FAIL),
             "rule_partial": sorted(r.rule_id for r in results if r.status == STATUS_PARTIAL),
+            # PENDING_BACKEND / SKIP is a separate column; it is never counted as PASS.
+            "pending_backend": pending_backend_rules,
+            "pending_backend_count": len(pending_backend_rules),
+            "static_pass": sorted(
+                r.rule_id for r in results
+                if r.status == STATUS_PASS
+            ),
         },
+        "presentation_visual_reads": visual_reads,
         "findings": [asdict(finding) for result in results for finding in result.findings],
     }
 

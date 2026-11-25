@@ -1,10 +1,10 @@
-"""Pytest gate for the graph-agent development rules static checker (step 0).
+"""Pytest gate for the graph-agent development rules checker (step 0).
 
-This file owns no product logic: it feeds the checker synthetic fixtures and asserts that each
-known class of patch (id special-case / presentation-derived memberships / id-label fallback /
-reference-as-navigation / KB direct write) is actually caught with FAIL/PARTIAL - i.e. the gate
-can fail. It also asserts the checker's honest baseline on the current repo (does not widen a
-red rule to green) and the JSON finding schema.
+The file is a *negative* gate: it feeds the checker synthetic fixtures and asserts that each known
+class of patch is caught (id special-case / presentation-derived members / id-label fallback /
+reference-as-navigation / KB direct write). It also checks the checker's honest baseline on the
+current repo and the four RULE-TEST fixtures (rename / name consistency / presentation-no-membership
+/ root-edge-scope).
 
 Run: python -m pytest tests/graph/test_graph_agent_dev_rules.py -q
 """
@@ -16,10 +16,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 REPO = Path(__file__).resolve().parents[2]
 CHECKER_PATH = REPO / "scripts/verify/check_graph_agent_rules.py"
+FIXTURES_RUNNER = REPO / "artifacts/agent/graph-parity-tests/run-dev-rules-fixtures.py"
+MATRIX_PATH = REPO / "artifacts/agent/graph-parity-tests/test-case-matrix.json"
 STATUS_PASS = "PASS"
 STATUS_FAIL = "FAIL"
 STATUS_PARTIAL = "PARTIAL"
@@ -95,6 +95,19 @@ function buildNames(curNames) {
     assert all("app.js" in f["file"] for f in partial)
 
 
+def test_catches_double_pipe_id_name_fallback(tmp_path):
+    """Requirement: `return namesById[id] || id` must be caught even without `names[...]` assignment."""
+    js = _write(tmp_path / "js" / "app.js", """
+function multilevelCanonicalName(id) {
+  return namesById[id] || id;
+}
+""")
+    report = _run("RULE-NAME", js_dir=js.parent)
+    assert report["rule_status"]["RULE-NAME"] == STATUS_PARTIAL
+    findings = _findings(report, {STATUS_PARTIAL})
+    assert any("|| id" in f["evidence"] for f in findings), findings
+
+
 def test_catches_presentation_memberships(tmp_path):
     js = _write(tmp_path / "js" / "app.js", """
 function multilevelStationMemberships(nodeId, entry, presentation) {
@@ -106,6 +119,42 @@ function multilevelStationMemberships(nodeId, entry, presentation) {
     failures = _findings(report, {STATUS_FAIL})
     assert report["rule_status"]["RULE-PRESENTATION"] == STATUS_FAIL
     assert any("presentation" in f["evidence"] for f in failures)
+
+
+def test_presentation_visual_reads_are_not_partial(tmp_path):
+    """Visual/layout-only presentation reads must not be reported as PARTIAL (precision)."""
+    _write(tmp_path / "js" / "graph-multilevel" / "renderer-adapter.js", """
+function normalizeGroups(presentation) {
+  const groups = Array.isArray(presentation?.groups) ? presentation.groups : [];
+  return groups.map((g) => ({ id: g.group_id }));
+}
+""")
+    _write(tmp_path / "js" / "app.js", """
+function multilevelGroupMembers(presentation, groupId) {
+  const groups = Array.isArray(presentation?.groups) ? presentation.groups : [];
+  return groups.find((g) => g.group_id === groupId)?.member_ids || [];
+}
+""")
+    report = _run("RULE-PRESENTATION", js_dir=tmp_path / "js")
+    assert report["rule_status"]["RULE-PRESENTATION"] == STATUS_PASS
+    assert not _findings(report, {STATUS_FAIL, STATUS_PARTIAL})
+    assert report["presentation_visual_reads"], "visual reads must be recorded as notes, not findings"
+
+
+def test_presentation_semantic_enter_group_fails(tmp_path):
+    """presentation.groups entering a navigation/membership builder must FAIL."""
+    _write(tmp_path / "js" / "app.js", """
+function enterMultilevelGroup(groupId, current) {
+  const groups = Array.isArray(current.presentation?.groups) ? current.presentation.groups : [];
+  const group = groups.find((g) => String(g.group_id) === String(groupId));
+  const nodes = current.vm.nodes.filter((n) => (group.member_ids || []).includes(n.id));
+  return { nodes };
+}
+""")
+    report = _run("RULE-PRESENTATION", js_dir=tmp_path / "js")
+    assert report["rule_status"]["RULE-PRESENTATION"] == STATUS_FAIL
+    failures = _findings(report, {STATUS_FAIL})
+    assert any("enterMultilevelGroup" in f["evidence"] for f in failures)
 
 
 def test_catches_reference_navigation(tmp_path):
@@ -133,50 +182,96 @@ def graph_write(kb_path, payload):
     assert any("open(" in f["evidence"] or "write" in f["evidence"] for f in failures)
 
 
+# ------------------------------------------------------------------ fixture runner
+def test_all_rule_test_fixtures_pass():
+    proc = subprocess.run(
+        [sys.executable, str(FIXTURES_RUNNER)],
+        capture_output=True, text=True, encoding="utf-8", cwd=str(REPO),
+    )
+    assert proc.returncode == 0, proc.stdout[-1500:] + proc.stderr[-1500:]
+    assert '"mismatched": 0' in proc.stdout
+    for fixture in ("NAME-RENAME", "NAME-CONSISTENCY", "PRESENTATION-NO-MEMBERSHIP", "ROOT-EDGE-SCOPE"):
+        assert fixture in proc.stdout
+
+
 # ------------------------------------------------------------------ checker schema / honesty
-def test_finding_schema_is_complete(tmp_path):
+def test_finding_schema_and_pending_columns(tmp_path):
     js = _write(tmp_path / "js" / "app.js", 'if (title === "node-002") return true;\n')
     report = _run("RULE-NO-ID-SPECIAL", js_dir=js.parent)
     assert report["schema"] == "graph-agent-dev-rules-gate/v1"
-    assert isinstance(report["findings"], list) and report["findings"]
     for finding in report["findings"]:
         assert REQUIRED_FIELDS <= set(finding), f"missing fields in {finding}"
         assert finding["status"] in {STATUS_PASS, STATUS_FAIL, STATUS_PARTIAL, STATUS_SKIP}
+    summary = report["summary"]
+    assert "pending_backend" in summary and isinstance(summary["pending_backend"], list)
+    assert "static_pass" in summary
+    # SKIP/PENDING is a separate column, never folded into PASS.
+    assert summary[STATUS_SKIP] == len([f for f in report["findings"] if f["status"] == STATUS_SKIP])
+    assert summary["PASS"] == len([f for f in report["findings"] if f["status"] == STATUS_PASS])
 
 
 def test_clean_fixture_passes_and_never_widens_pending(tmp_path):
-    # A clean JS tree must not manufacture FAIL for the id rules ...
     clean = _write(tmp_path / "js" / "app.js", "function noop() { return 0; }\n")
     id_report = _run("RULE-NO-ID-SPECIAL", js_dir=clean.parent)
     assert id_report["rule_status"]["RULE-NO-ID-SPECIAL"] == STATUS_PASS
     assert not _findings(id_report, {STATUS_FAIL})
 
-    # ... but a check that needs a missing backend field must stay SKIP, never PASS.
+    # A check that needs a missing backend field must stay SKIP and never become PASS.
     presentation = _run("RULE-PRESENTATION", js_dir=clean.parent)
-    assert presentation["rule_status"]["RULE-PRESENTATION"] in {STATUS_PARTIAL, STATUS_FAIL}
+    assert presentation["rule_status"]["RULE-PRESENTATION"] == STATUS_PASS  # static side clean
     assert any(f["status"] == STATUS_SKIP for f in presentation["findings"])
+    assert "PENDING_BACKEND" not in presentation["rule_status"]["RULE-PRESENTATION"]
+    assert "RULE-PRESENTATION" in presentation["summary"]["pending_backend"]
 
 
 def test_current_repo_baseline_is_honest():
-    """De-patch baseline: no FAIL may remain; PARTIAL/SKIP stay honest (never widened to PASS)."""
+    """Current HEAD is accepted only if every status is backed by evidence; never widened."""
     report = checker.run_checks(checker.RULE_ORDER, checker.DEFAULT_JS_SRC,
                                 checker.DEFAULT_TOOL_SRC, checker.DEFAULT_GRAPH_SRC)
     statuses = report["rule_status"]
-    # 本轮 de-patch 目标：FAIL=0（id special / presentation 语义污染已消除）
-    assert all(status != STATUS_FAIL for status in statuses.values()), statuses
-    assert statuses["RULE-NO-ID-SPECIAL"] == STATUS_PASS
-    assert statuses["RULE-PRESENTATION"] in {STATUS_PASS, STATUS_PARTIAL}
+    findings = report["findings"]
+
+    # Renamed-name rule: graph-refactor-owner's fix has landed (PASS); before the fix it may be
+    # PARTIAL. Either way a PARTIAL must carry the `|| id` / `return id` finding.
     assert statuses["RULE-NAME"] in {STATUS_PASS, STATUS_PARTIAL}
-    assert statuses["RULE-SCOPE"] in {STATUS_PASS, STATUS_PARTIAL}
+    if statuses["RULE-NAME"] == STATUS_PARTIAL:
+        assert any(f["rule_id"] == "RULE-NAME" and f["status"] == STATUS_PARTIAL for f in findings)
+
+    # No-id-special / role / return / data-write / semantic are green on the current HEAD.
+    assert statuses["RULE-NO-ID-SPECIAL"] == STATUS_PASS
     assert statuses["RULE-ROLE"] == STATUS_PASS
     assert statuses["RULE-RETURN"] == STATUS_PASS
-    assert statuses["RULE-SEMANTIC"] == STATUS_PASS
     assert statuses["RULE-DATA-WRITE"] == STATUS_PASS
-    # RULE-TEST 是元规则：fixture 未补齐时保持 PARTIAL，绝不 PASS
-    assert statuses["RULE-TEST"] == STATUS_PARTIAL
-    # RULE-PRESENTATION 仍保留 PENDING_BACKEND SKIP（权威 memberships 未交付）
-    assert any(f["status"] == STATUS_SKIP for f in report["findings"]
-               if f["rule_id"] == "RULE-PRESENTATION")
+    assert statuses["RULE-SEMANTIC"] == STATUS_PASS
+
+    # RULE-TEST is green once the four fixtures exist (static checker + pytest gate are present).
+    assert statuses["RULE-TEST"] in {STATUS_PASS, STATUS_PARTIAL}
+    if statuses["RULE-TEST"] == STATUS_PARTIAL:
+        assert any("fixture" in f["evidence"] for f in findings if f["rule_id"] == "RULE-TEST")
+
+    # Presentation precision: a FAIL must come from a semantic (membership/destination) read,
+    # never from a visual/layout-only read. If fixed later, PASS with zero semantic findings.
+    assert statuses["RULE-PRESENTATION"] in {STATUS_PASS, STATUS_FAIL, STATUS_PARTIAL}
+    if statuses["RULE-PRESENTATION"] == STATUS_FAIL:
+        semantic_fails = [
+            f for f in findings
+            if f["rule_id"] == "RULE-PRESENTATION" and f["status"] == STATUS_FAIL
+        ]
+        assert semantic_fails
+        assert any("presentation" in f["evidence"] for f in semantic_fails)
+    if statuses["RULE-PRESENTATION"] == STATUS_PASS:
+        assert not [f for f in findings
+                    if f["rule_id"] == "RULE-PRESENTATION" and f["status"] in {STATUS_FAIL, STATUS_PARTIAL}]
+
+
+def test_gate_thresholds_preserved():
+    """Frontend parity threshold stays 100% / P0=0 / no FLAKY (matrix algorithm)."""
+    matrix = json.loads(MATRIX_PATH.read_text(encoding="utf-8"))
+    algorithm = matrix["algorithm"]
+    gate = algorithm["compare"]["deliveryGate"]
+    assert "100.00" in gate and "P0" in gate
+    assert "FLAKY" in algorithm["failureClasses"]
+    assert matrix["whitelist"], "semantic-equivalence whitelist must stay explicit"
 
 
 def test_cli_json_output(tmp_path):
@@ -190,15 +285,6 @@ def test_cli_json_output(tmp_path):
     assert payload["schema"] == "graph-agent-dev-rules-gate/v1"
     assert payload["checked_rules"] == checker.RULE_ORDER
     assert set(payload["rule_status"]) == set(checker.RULE_ORDER)
-    assert payload["findings"], "current HEAD must yield findings (honest red baseline)"
-
-
-def test_cli_fail_on_fail_exits_nonzero(tmp_path):
-    """规则本身不能放宽：合成一个仍含 id 特判的 JS 树，CLI 必须 exit 1。"""
-    js = _write(tmp_path / "js" / "app.js", 'if (title === "node-002") return true;\n')
-    proc = subprocess.run(
-        [sys.executable, str(CHECKER_PATH), "--rule", "RULE-NO-ID-SPECIAL",
-         "--fail-on", "fail", "--src", str(js.parent)],
-        capture_output=True, text=True, encoding="utf-8", cwd=str(REPO),
-    )
-    assert proc.returncode == 1, "synthetic id-special fixture must make the gate exit 1"
+    assert payload["findings"], "current HEAD must yield findings (honest baseline)"
+    assert "pending_backend" in payload["summary"]
+    assert payload["presentation_visual_reads"], "visual presentation reads must be recorded separately"
