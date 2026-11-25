@@ -33,6 +33,7 @@
 | [21-plan-0413.md](21-plan-0413.md) | §21 0.4.13 发布前范围与顺序 | 2026-11-12 | 分级（必须/建议/延后）、阻塞判断、发版门禁 vs 开发、需人裁决 |
 | [22-selection-followup-memory.md](22-selection-followup-memory.md) | §22 pre-0.5 规划：划词追问/选区加到对话/缓存记忆层 | 2026-11-15 | 待排期（依赖 0.5 图谱-agent 设计收口）；需求/参考/缓存记忆约束/开放决策 |
 | [26-graph-agent-r13-landing.md](26-graph-agent-r13-landing.md) | §26 图谱-agent §13 裁决落地（R13-1..R13-4 五层修订） | 2026-11-24 | 待排期（依赖 SE 定稿；未实现）；五层台账/边界/验收映射/证据 |
+| [27-graph-agent-de-patch.md](27-graph-agent-de-patch.md) | §27 图谱-agent 去补丁化与规则门禁 | 2026-11-25 | 待排期；44 项 P0/P1/P2 分批 + 先建 checker 后逐项去补丁 + 证据 sha |
 | [ideas.md](ideas.md) | 全项目（人的需求原始台账） | 2026-10-27 | 28 条人提出需求/想法 + 1 条补充裁决；状态/去向/时间 |
 | [12-build-table.md](12-build-table.md) | §12 知识库与维护机制·施工总表 | 2026-10-26 | 7822 B |
 | [13-agent-panel.md](13-agent-panel.md) | §13 应用内对话（Agent 面板） | 2026-10-26 | 21828 B |

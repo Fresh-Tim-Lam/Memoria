@@ -412,3 +412,14 @@
 > **开放项**：§13.6（禁用态视觉/文案、memberships 权威源、多关联入边、S5 修订编号/事件名）全部保留，交 SE/人裁。
 > 详情（五层台账 / 硬边界 / §13.5 验收映射 / 排期建议 / 证据 sha256）→ [todo/26-graph-agent-r13-landing.md](todo/26-graph-agent-r13-landing.md)。
 > **不新建实现任务**（按 Lead 指示）。
+
+***
+
+## 27. 图谱-agent 去补丁化与规则门禁（2026-11-25，待排期）
+
+> 📅 2026-11-25｜**状态：待排期**｜人要求「先审计再排期重构」；**只登记，不改 src/KB/正式设计正文，不 commit，不动 `docs/example/AAA_Vocab`**。
+> **审计结论**：多级图谱有 **44 项可执行补丁式问题（P0 9 / P1 22 / P2 13，artifact 口径）** + 18 处 demo id 仅注释；最危险 5 项 = root 全局边池 / leaf 用 root payload / label 当身份 / presentation 提示线绕过 `_edgeList` / destination 政策两处拼装。
+> **首要动作不是改代码，而是先建统一规则 checker**：新建 `scripts/verify/check_graph_agent_rules.py` + `tests/graph/test_graph_agent_dev_rules.py`（9 条规则：RULE-NAME/SCOPE/ROLE/RETURN/NO-ID-SPECIAL/PRESENTATION/DATA-WRITE/TEST/SEMANTIC；当前 NO-ID-SPECIAL=FAIL、PRESENTATION=FAIL、NAME/SCOPE/TEST=PARTIAL），以 checker 为唯一 finding 清单，再按 **P0→P1→P2** 逐项去补丁；**禁止边审边改**。
+> **验收引用**：`artifacts/agent/graph-patch-audit.md` sha256 `935eee6a…`；`artifacts/agent/graph-agent-dev-rules-v1.md` sha256 `14202fa5…`；当前基线 `pytest -q tests/graph/ui tests/graph/render` → **19 passed**（`artifacts/agent/verify/graph/visual-parity/REPORT.md:47`）+ `assoc-nav-live.json` PASS 25 checks。
+> **计数口径差异（已登记待校准）**：artifact 摘要 9/22/13、§6 分类表 10/19/15、行级标签实测 10/22/12；台账按摘要 9/22/13 登记，P1 后置"计数口径统一"，不以未校准计数作验收。
+> 详情（44 项分批台账 / 9 条规则门禁 / 排期边界 / 证据）→ [todo/27-graph-agent-de-patch.md](todo/27-graph-agent-de-patch.md)。**不新建任务**（任务板满）。
