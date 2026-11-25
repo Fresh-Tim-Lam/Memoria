@@ -158,21 +158,25 @@ def test_clean_fixture_passes_and_never_widens_pending(tmp_path):
 
 
 def test_current_repo_baseline_is_honest():
-    """Current HEAD is known-red: do not let the gate claim green before de-patching."""
+    """De-patch baseline: no FAIL may remain; PARTIAL/SKIP stay honest (never widened to PASS)."""
     report = checker.run_checks(checker.RULE_ORDER, checker.DEFAULT_JS_SRC,
                                 checker.DEFAULT_TOOL_SRC, checker.DEFAULT_GRAPH_SRC)
     statuses = report["rule_status"]
-    assert statuses["RULE-NO-ID-SPECIAL"] == STATUS_FAIL
-    assert statuses["RULE-PRESENTATION"] == STATUS_FAIL
-    assert statuses["RULE-NAME"] in {STATUS_PARTIAL, STATUS_FAIL}
-    assert statuses["RULE-SCOPE"] in {STATUS_PARTIAL, STATUS_FAIL}
+    # 本轮 de-patch 目标：FAIL=0（id special / presentation 语义污染已消除）
+    assert all(status != STATUS_FAIL for status in statuses.values()), statuses
+    assert statuses["RULE-NO-ID-SPECIAL"] == STATUS_PASS
+    assert statuses["RULE-PRESENTATION"] in {STATUS_PASS, STATUS_PARTIAL}
+    assert statuses["RULE-NAME"] in {STATUS_PASS, STATUS_PARTIAL}
+    assert statuses["RULE-SCOPE"] in {STATUS_PASS, STATUS_PARTIAL}
     assert statuses["RULE-ROLE"] == STATUS_PASS
     assert statuses["RULE-RETURN"] == STATUS_PASS
     assert statuses["RULE-SEMANTIC"] == STATUS_PASS
     assert statuses["RULE-DATA-WRITE"] == STATUS_PASS
-    # RULE-TEST is a meta rule: new rule fixtures are still missing (PARTIAL) or FAIL before
-    # the pytest gate exists. Either way it must never be PASS today.
-    assert statuses["RULE-TEST"] in {STATUS_PARTIAL, STATUS_FAIL}
+    # RULE-TEST 是元规则：fixture 未补齐时保持 PARTIAL，绝不 PASS
+    assert statuses["RULE-TEST"] == STATUS_PARTIAL
+    # RULE-PRESENTATION 仍保留 PENDING_BACKEND SKIP（权威 memberships 未交付）
+    assert any(f["status"] == STATUS_SKIP for f in report["findings"]
+               if f["rule_id"] == "RULE-PRESENTATION")
 
 
 def test_cli_json_output(tmp_path):
@@ -189,9 +193,12 @@ def test_cli_json_output(tmp_path):
     assert payload["findings"], "current HEAD must yield findings (honest red baseline)"
 
 
-def test_cli_fail_on_fail_exits_nonzero():
+def test_cli_fail_on_fail_exits_nonzero(tmp_path):
+    """规则本身不能放宽：合成一个仍含 id 特判的 JS 树，CLI 必须 exit 1。"""
+    js = _write(tmp_path / "js" / "app.js", 'if (title === "node-002") return true;\n')
     proc = subprocess.run(
-        [sys.executable, str(CHECKER_PATH), "--rule", "RULE-NO-ID-SPECIAL", "--fail-on", "fail"],
+        [sys.executable, str(CHECKER_PATH), "--rule", "RULE-NO-ID-SPECIAL",
+         "--fail-on", "fail", "--src", str(js.parent)],
         capture_output=True, text=True, encoding="utf-8", cwd=str(REPO),
     )
-    assert proc.returncode == 1, "known FAIL rule must make the gate exit 1"
+    assert proc.returncode == 1, "synthetic id-special fixture must make the gate exit 1"

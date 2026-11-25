@@ -196,7 +196,7 @@ def test_reference_edge_and_presentation_subgraph_do_not_navigate() -> None:
     - destination 判据不再读取 presentation.subgraph_nodes（无 explicit_subgraph/subgraphIds）；
     - 唯一可导航权威 = 当前站 in-scope 的 extend target 入边；
     - reference 边 / 无 extend 入边 ⇒ blocked:no_authoritative_entry，只预览/选中；
-    - 根 LL 原生成员只认 presence=shown（全量 root payload 中 suppressed 深层节点不算）。
+    - 根 LL 原生成员只认根站可见 scene（renderer.getVisibleNodes 缓存），不读 presentation.groups。
     """
     src = _src()
     # destination 判据不再有 presentation-only 子图权威
@@ -206,8 +206,10 @@ def test_reference_edge_and_presentation_subgraph_do_not_navigate() -> None:
     root_native = src[src.index("function multilevelRootNativeMember("):]
     root_native = root_native[:root_native.index("function enterMultilevelRootLL(")]
     assert 'String(node.presence) !== "shown"' in root_native
-    assert "hiddenByContainer" in root_native
-    assert "root?.presentation?.groups" in root_native
+    assert "presentation" not in root_native
+    assert "rootVisibleIds" in root_native
+    assert "getVisibleNodes" in src
+    assert "function multilevelCaptureRootVisibleIds()" in src
     # 唯一导航入口：station-scoped extend target
     assert "multilevelIncomingExtendEdge(targetId, stationEdgePool)" in src
     assert "multilevelIncomingExtendEdge(node_id, stationEdgePool)" in src
@@ -215,3 +217,27 @@ def test_reference_edge_and_presentation_subgraph_do_not_navigate() -> None:
     assert 'destination: "reference_component"' not in src
     assert 'reason: "no_authoritative_entry"' in src
     assert 'if (destination.destination === "blocked") return false;' in src
+
+def test_structural_root_identity_and_authoritative_memberships() -> None:
+    """rev59（checker-first）：LL/root 与 memberships 必须用结构事实，不用字符串/ presentation。
+
+    - LL root = drill.stack[0] 的结构事实；UI level 值来自 select options 白名单；
+    - 禁止 "LL" 字符串/标题正则特判；
+    - 权威 membership 后端未交付 ⇒ multilevelStationMemberships() 固定 []，
+      函数内不得读取 presentation.groups；调用点不再传 presentation。
+    """
+    src = _src()
+    assert '=== "LL"' not in src
+    assert '!== "LL"' not in src
+    assert "/^LL$/i" not in src
+    # level selector 合法性来自 option 值，而非硬编码 level id/name
+    assert "allowed.includes(lv)" in src
+    # root LL 结构事实
+    assert "const idx = 0;" in src
+    # memberships: presentation 只视觉，不生成语义
+    memb = src[src.index("function multilevelStationMemberships("):]
+    memb = memb[:memb.index("function multilevelIncomingExtendEdge(")]
+    assert "presentation" not in memb
+    assert "return [];" in memb
+    assert "multilevelStationMemberships(targetId)" in src
+    assert "multilevelStationMemberships(node_id)" in src
