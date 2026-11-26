@@ -231,7 +231,9 @@ def test_ui_rpc_lists_approves_preflights_and_has_no_apply(kb: Path) -> None:
     got = api.agent_proposal_get(pid)
     assert got["status"] == "ok" and got["proposal"]["proposal_id"] == pid
     assert "signature" not in (got["proposal_status"].get("approval") or {})
-    assert not hasattr(api, "agent_proposal_apply")  # 未确认/未 preflight 前没有 apply 入口
+    # WP4 已提供 writer apply 入口，但未 APPROVED/PREFLIGHT_OK 前必须拒绝；WP3 本身无 apply。
+    early = api.agent_proposal_apply(pid)
+    assert early["status"] == "error" and early["code"] == "GRAPH_CURATION_APPROVAL_REQUIRED"
     approved = api.agent_proposal_approve(pid, decision_id="dec-ui")
     assert approved["status"] == "ok", approved
     pre = api.agent_proposal_preflight(pid)

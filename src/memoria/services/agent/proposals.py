@@ -44,6 +44,8 @@ STATUS_PROPOSED = "PROPOSED"
 STATUS_APPROVED = "APPROVED"
 STATUS_PREFLIGHT_OK = "PREFLIGHT_OK"
 STATUS_REJECTED = "REJECTED"
+STATUS_VERIFIED = "VERIFIED"
+STATUS_UNDONE = "UNDONE"
 NEXT_STEP_HUMAN_CONFIRM = "human_confirm_required"
 NEXT_STEP_PREFLIGHT = "preflight_ready"
 APPROVER_ROLES = frozenset({"human", "presenter"})
@@ -435,6 +437,20 @@ def _expires_at(created_at: str) -> str:
     )
 
 
+def _same_proposal_intent(existing: Mapping[str, Any], incoming: Mapping[str, Any]) -> bool:
+    """同 proposal_id 的语义核心是否一致；忽略时间/txid 等提交元数据。"""
+    def core(row: Mapping[str, Any]) -> Any:
+        plan = row.get("plan") if isinstance(row.get("plan"), Mapping) else {}
+        return {
+            "proposal_id": row.get("proposal_id"),
+            "expected_edition": row.get("expected_edition"),
+            "intent": plan.get("intent"),
+            "ops": plan.get("ops") or [],
+        }
+
+    return canonical_json(core(existing)) == canonical_json(core(incoming))
+
+
 def save_proposal(
     kb_path: str,
     proposal: Mapping[str, Any],
@@ -444,8 +460,9 @@ def save_proposal(
     """幂等持久化 proposal；返回 ``{proposal_id,path,proposal_sha256,created}``。
 
     重复提交同一 `proposal_id`：
-    - 已有 `proposal.json` 且 sha 相同 ⇒ 返回 ``created=False``，不改 proposal；
-    - sha 不同 ⇒ 抛 `ProposalStoreError`（不可变，禁止覆盖）。
+    - 已有 `proposal.json` 且语义核心（edition/intent/ops）相同 ⇒ 返回 ``created=False``，
+      不覆盖既有 proposal（`created_at`/`txid` 等提交元数据可以不同）；
+    - 核心不同 ⇒ 抛 `ProposalStoreError`（不可变，禁止覆盖）。
     """
     proposal_id = str(proposal.get("proposal_id") or "")
     if not proposal_id:
@@ -456,8 +473,8 @@ def save_proposal(
     payload = dict(proposal)
     if path.exists():
         existing = load_proposal(kb_path, proposal_id)
-        if existing.get("proposal_sha256") != payload.get("proposal_sha256"):
-            raise ProposalStoreError(f"proposal 不可变：{proposal_id} 已存在且内容不同")
+        if not _same_proposal_intent(existing, payload):
+            raise ProposalStoreError(f"proposal 不可变：{proposal_id} 已存在且语义内容不同")
         if not status_path.exists():
             _atomic_write_json(status_path, _status_payload(existing))
         return {
@@ -806,3 +823,56 @@ def list_proposals(kb_path: str, *, status_filter: str | None = None) -> list[di
             }
         )
     return out
+
+
+def mark_applied(
+    kb_path: str,
+    proposal_id: str,
+    *,
+    txid: str,
+    backup_dir: str,
+    edition_after: str,
+    verified: bool = True,
+) -> dict[str, Any]:
+    """writer 成功后写 status：PREFLIGHT_OK → VERIFIED（含 txid/backup）。"""
+    status = load_status(kb_path, proposal_id)
+    if str(status.get("status") or "") != STATUS_PREFLIGHT_OK:
+        raise ProposalStoreError("只有 PREFLIGHT_OK 可标记 APPLIED/VERIFIED", "GRAPH_CURATION_APPLY_FAILED")
+    updated = dict(status)
+    updated.update(
+        {
+            "status": STATUS_VERIFIED if verified else STATUS_PREFLIGHT_OK,
+            "txid": str(txid),
+            "backup_dir": str(backup_dir),
+            "applied_at": utc_now_iso(),
+            "edition_after": str(edition_after),
+            "verified": bool(verified),
+            "next_step": "undo_available" if verified else "writer_apply_required",
+        }
+    )
+    updated["history"] = _history_append(updated, "apply", WRITER_ROLE, {"txid": str(txid)})
+    _write_status(kb_path, proposal_id, updated)
+    return {"status": "ok", "proposal_id": proposal_id, "status_value": updated["status"], "txid": str(txid)}
+
+
+def mark_undone(
+    kb_path: str,
+    proposal_id: str,
+    *,
+    txid: str,
+    edition_after: str,
+) -> dict[str, Any]:
+    """undo 成功后写 status，保留 txid 供审计。"""
+    status = load_status(kb_path, proposal_id)
+    updated = dict(status)
+    updated.update(
+        {
+            "status": STATUS_UNDONE,
+            "undone_at": utc_now_iso(),
+            "edition_after_undo": str(edition_after),
+            "next_step": "human_confirm_required",
+        }
+    )
+    updated["history"] = _history_append(updated, "undo", WRITER_ROLE, {"txid": str(txid)})
+    _write_status(kb_path, proposal_id, updated)
+    return {"status": "ok", "proposal_id": proposal_id, "status_value": STATUS_UNDONE, "txid": str(txid)}

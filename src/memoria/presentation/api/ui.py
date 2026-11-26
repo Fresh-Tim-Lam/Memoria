@@ -1924,6 +1924,57 @@ class UIAPI:
             )
         except proposals.ProposalStoreError as exc:
             return {"status": "error", "code": exc.code, "message": exc.message}
+
+    def agent_proposal_apply(
+        self,
+        proposal_id: str,
+        kb_path: str | None = None,
+        backup_root: str | None = None,
+        actor_role: str = "presenter",
+    ) -> dict:
+        """WP4 writer RPC：仅 presenter/human 可调；内部唯一 writer 执行 apply。"""
+        from memoria.services.agent import curation_writer
+
+        if str(actor_role or "").strip().lower() not in {"human", "presenter"}:
+            return {"status": "error", "code": "GRAPH_WRITE_FORBIDDEN", "message": "只有 presenter/human 可调用 writer RPC"}
+        kb = self._agent_kb(kb_path)
+        if kb is None:
+            return {"status": "error", "code": "no_kb", "message": "请先打开知识库"}
+        try:
+            return curation_writer.apply_approved_proposal(
+                kb,
+                str(proposal_id or ""),
+                backup_root=backup_root,
+                actor_role=curation_writer.WRITER_ROLE,
+            )
+        except curation_writer.CurationWriterError as exc:
+            return {"status": "error", "code": exc.code, "message": exc.message, "detail": exc.detail}
+
+    def agent_proposal_undo(
+        self,
+        txid: str,
+        kb_path: str | None = None,
+        backup_root: str | None = None,
+        actor_role: str = "presenter",
+    ) -> dict:
+        """WP4 writer RPC：仅 presenter/human 可调；undo 用外部 BEFORE 逐字节恢复。"""
+        from memoria.services.agent import curation_writer
+
+        if str(actor_role or "").strip().lower() not in {"human", "presenter"}:
+            return {"status": "error", "code": "GRAPH_WRITE_FORBIDDEN", "message": "只有 presenter/human 可调用 writer RPC"}
+        kb = self._agent_kb(kb_path)
+        if kb is None:
+            return {"status": "error", "code": "no_kb", "message": "请先打开知识库"}
+        try:
+            return curation_writer.undo_transaction(
+                kb,
+                str(txid or ""),
+                backup_root=backup_root,
+                actor_role=curation_writer.WRITER_ROLE,
+            )
+        except curation_writer.CurationWriterError as exc:
+            return {"status": "error", "code": exc.code, "message": exc.message, "detail": exc.detail}
+
     # ── 版本更新（task-180；受「出网」开关控制，fail-open）─────────────────
 
     def get_update_state(self) -> dict:
