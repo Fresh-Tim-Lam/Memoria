@@ -821,6 +821,57 @@ function run() {
     r.dispose();
   });
 
+  // ── 17. 2026-11-26：选中关联高亮不得伪装成新数据边（rule-proof-kb 010/011 回归）──
+  check("selection_highlight_is_overlay_token_not_new_data_edge", () => {
+    const host = makeHost();
+    const box = container();
+    const vm = {
+      nodes: [
+        { id: "kp-aur-005", kind: "kp", role: "member", presence: "shown", label: "极光枢纽" },
+        { id: "kp-aur-010", kind: "kp", role: "member", presence: "shown", label: "回声北支" },
+        { id: "kp-aur-011", kind: "kp", role: "member", presence: "shown", label: "回声南支" },
+      ],
+      edges: [
+        { id: "reference|kp-aur-005|kp-aur-010", type: "reference" },
+        { id: "reference|kp-aur-005|kp-aur-011", type: "reference" },
+      ],
+    };
+    const presentation = {
+      degrees: { "kp-aur-005": 2, "kp-aur-010": 1, "kp-aur-011": 1 },
+      names: {},
+      groups: [],
+      links: [],
+    };
+    const r = new Adapter.Renderer2D(box, { host, presentation, animateForce: false });
+    r.render(box, vm);
+    const beforeEdgeList = r._edgeList.map((e) => e.id).sort();
+    const beforeRenderEdges = r.lastRender.edges;
+    const ctx = r._ctx;
+    ctx.strokes.length = 0;
+    r._draw();
+    const baseBefore = ctx.strokes.filter((s) => s.strokeStyle === "#58a6ff" && Math.abs(s.lineWidth - 1.2) < 0.01);
+    assert.strictEqual(baseBefore.length, 2, "选中前两条 reference 数据边应按普通样式绘制");
+
+    r.selectNode("kp-aur-005");
+    assert.deepStrictEqual(r._edgeList.map((e) => e.id).sort(), beforeEdgeList, "选中不得改变数据边集合");
+    assert.strictEqual(r.lastRender.edges, beforeRenderEdges, "选中不得改变语义边统计");
+    assert.strictEqual(r.lastRender.selectionHighlightDraws, 2, "选中 005 应有 2 条关联高亮 token");
+    ctx.strokes.length = 0;
+    r._draw();
+    const baseAfter = ctx.strokes.filter((s) => s.strokeStyle === "#58a6ff" && Math.abs(s.lineWidth - 1.2) < 0.01);
+    const highlight = ctx.strokes.filter((s) => s.strokeStyle === "rgba(88,166,255,0.22)"
+      && Math.abs(s.lineWidth - 6) < 0.01);
+    assert.strictEqual(baseAfter.length, 2, "选中后数据边仍按原类型样式绘制，不改成新边");
+    assert.strictEqual(highlight.length, 2, "关联高亮必须是独立半透明无箭头 token");
+    assert.ok(highlight.every((s) => s.dash.length === 0), "关联高亮 token 必须是实线、无箭头");
+
+    r.selectNode("kp-aur-010");
+    assert.deepStrictEqual(r._edgeList.map((e) => e.id).sort(), beforeEdgeList);
+    assert.strictEqual(r.lastRender.selectionHighlightDraws, 1, "选中 010 只高亮已有的一条 reference 边");
+    assert.strictEqual(r.lastRender.edges, beforeRenderEdges, "选中 010 不得新增语义边");
+    r.dispose();
+  });
+
   console.log(JSON.stringify({
     suite: "render_scene",
     results,

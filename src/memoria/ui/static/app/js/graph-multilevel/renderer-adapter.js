@@ -69,6 +69,10 @@
     edgeAlphaDim: 0.14,
     edgeWidth: 1.2,
     edgeWidthActive: 2.2,
+    // 2026-11-26：选中/悬停关联高亮必须是与数据边分离的视觉 token（无箭头、半透明），
+    // 不能通过改数据边 alpha/线宽伪装成一条“新边”。只沿已有 shown 数据边绘制。
+    selectionEdge: "rgba(88,166,255,0.22)",
+    selectionEdgeWidth: 6,
     arrowSize: 7,
     glow: 0.6,
   });
@@ -2594,6 +2598,7 @@
       // 边：只画 shown；折叠组成员隐藏；关系类型用线型/颜色区分
       const selectedId = this._selectedId;
       const selectionActive = !!(selectedId || selectedGroupId);
+      this._selectionHighlightDraws = 0;
       for (const edge of this._edgeList) {
         const ends = edgeEndpoints(edge.id);
         if (!ends) continue;
@@ -2606,19 +2611,31 @@
         const groupIncident = !!selectedGroupId
           && this._selectedNeighbors.has(ends.source) && this._selectedNeighbors.has(ends.target);
         const incident = !!focusId && (ends.source === focusId || ends.target === focusId);
+        const highlightIncident = incident || selectionIncident || groupIncident;
         // 2026-11-15：association/extend 边是“联想关系”的主视觉，任何情况下不透明化。
         const dim = edge.type === "extend"
           ? false
           : (selectionActive
             ? !(selectionIncident || groupIncident)
             : !!focusId && !incident);
+        // 数据边外观不因点击/hover 改变（否则会被误读成新增数据边）；
+        // 关联高亮单独画无箭头半透明 token，只叠加在已有 shown 边上。
         const alpha = dim ? VISUAL.edgeAlphaDim
-          : (edge.type === "extend" ? 0.95
-            : (focusId || selectionActive ? VISUAL.edgeAlphaActive : VISUAL.edgeAlpha));
-        const lineWidth = edge.type === "extend"
-          ? 2.4
-          : ((incident || selectionIncident || groupIncident) ? VISUAL.edgeWidthActive : VISUAL.edgeWidth);
-        const padR = Math.max(radiusOf(ends.source), radiusOf(ends.target)) + (incident || selectionIncident ? 2 : 0);
+          : (edge.type === "extend" ? 0.95 : VISUAL.edgeAlpha);
+        const lineWidth = edge.type === "extend" ? 2.4 : VISUAL.edgeWidth;
+        const padR = Math.max(radiusOf(ends.source), radiusOf(ends.target));
+        if (highlightIncident) {
+          ctx.save?.();
+          ctx.strokeStyle = VISUAL.selectionEdge;
+          ctx.lineWidth = VISUAL.selectionEdgeWidth;
+          if (ctx.setLineDash) ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+          ctx.restore?.();
+          this._selectionHighlightDraws += 1;
+        }
         drawDirectedEdge(
           ctx, a.x, a.y, b.x, b.y, padR,
           EDGE_COLORS[edge.type] || EDGE_COLORS.reference,
@@ -2730,6 +2747,7 @@
         presentationLinkUnmatched: this._presentationLinkUnmatched || 0,
         presentationLinkBareDraws: this._presentationLinkBareDraws || 0,
         presentationHintDraws: this._presentationHintDraws || 0,
+        selectionHighlightDraws: this._selectionHighlightDraws || 0,
         groupLabelCount: (this._groupLabelBoxes || []).length,
         labelLayout: this._labelLayout ? {
           visibleCount: this._labelLayout.visibleCount,

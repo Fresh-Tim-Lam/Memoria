@@ -225,4 +225,17 @@ def test_empty_presentation_group_does_not_materialize_as_clickable_cluster() ->
     assert "renderKind: group.render_kind" in scene
 
 
+def test_selection_highlight_is_separate_overlay_token_not_data_edge() -> None:
+    """2026-11-26：点击节点只能叠加“选中高亮 token”，不得改变数据边集合/统计。"""
+    src = RENDERER.read_text(encoding="utf-8")
+    assert 'selectionEdge: "rgba(88,166,255,0.22)"' in src
+    assert "selectionEdgeWidth: 6" in src
+    assert "const highlightIncident = incident || selectionIncident || groupIncident;" in src
+    assert "this._selectionHighlightDraws = 0" in src
+    assert "this._selectionHighlightDraws += 1" in src
+    assert "selectionHighlightDraws: this._selectionHighlightDraws || 0" in src
+    assert "focusId || selectionActive ? VISUAL.edgeAlphaActive" not in src
+    assert "incident || selectionIncident || groupIncident) ? VISUAL.edgeWidthActive" not in src
+
+
 
