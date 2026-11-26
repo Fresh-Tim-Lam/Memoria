@@ -679,7 +679,7 @@ function run() {
     r.setExpandAll(true);
     assert.strictEqual(r.getNode("group:demo:L0_1"), null, "展开态不再画 L0_1 簇节点");
     assert.ok(r.getNode("kp-022"), "展开态应显示成员 KP");
-    assert.strictEqual(r.getNode("group:demo:L0_2") !== null, true, "无成员空容器保持簇节点");
+    assert.strictEqual(r.getNode("group:demo:L0_2"), null, "无 VM 成员且无 group 链依据的空容器不得物化");
     assert.strictEqual(labelsOf(), 1, "展开态 L0_1 标签只能出现一次");
     r.setExpandAll(false);
     assert.ok(r.getNode("group:demo:L0_1"), "切回折叠态恢复 L0_1 簇节点");
@@ -774,6 +774,50 @@ function run() {
     r.clearBackgroundSnapshot();
     assert.strictEqual(r._bgSnapshotEdges.length, 0);
     assert.strictEqual(r.getNode("bg:g1"), null);
+    r.dispose();
+  });
+
+  // ── 16. 2026-11-26：presentation-only 空容器不得物化为可点击 cluster ───────────
+  check("empty_presentation_group_requires_vm_or_group_chain_authority", () => {
+    const host = makeHost();
+    const box = container();
+    const vm = {
+      nodes: [
+        { id: "kp-1", kind: "kp", role: "member", presence: "shown", label: "kp-1" },
+        { id: "kp-2", kind: "kp", role: "member", presence: "shown", label: "kp-2" },
+      ],
+      edges: [],
+    };
+    const presentation = {
+      degrees: { "kp-1": 0, "kp-2": 0 },
+      names: { "kp-1": "kp-1", "kp-2": "kp-2" },
+      groups: [
+        { group_id: "demo:L0_1", label: "L0_1", member_ids: ["kp-1"], container: true, x: 90, y: 100 },
+        { group_id: "demo:DANGLING", label: "DANGLING", member_ids: [], container: true, empty_container: true, x: 220, y: 160 },
+        { group_id: "demo:SCAFFOLD", label: "SCAFFOLD", member_ids: [], container: true, empty_container: true, x: 340, y: 220 },
+      ],
+      links: [{ source: "group:demo:L0_1", target: "group:demo:SCAFFOLD", kind: "structure" }],
+    };
+    const r = new Adapter.Renderer2D(box, { host, presentation, animateForce: false });
+    r.render(box, vm);
+
+    assert.strictEqual(r.getNode("group:demo:DANGLING"), null, "孤立空 presentation 容器不得生成 RenderNode");
+    assert.strictEqual(r._scene.pick(220, 160), null, "孤立空 presentation 容器不得成为 pick target");
+    assert.ok(!r.getGroups().some((g) => g.group_id === "demo:DANGLING"), "孤立空容器不得进入 group statistics");
+
+    const l01 = r.getNode("group:demo:L0_1");
+    assert.ok(l01, "有 VM 成员的 group 必须 materialize");
+    assert.strictEqual(l01.hitPolicy, "drill", "权威 group 必须保持可下钻");
+    assert.strictEqual(l01.materialize, true);
+
+    const scaffold = r.getNode("group:demo:SCAFFOLD");
+    assert.ok(scaffold, "group chain 上的空容器可保留视觉脚手架");
+    assert.strictEqual(scaffold.renderKind, "group-scaffold");
+    assert.strictEqual(scaffold.hitPolicy, "none", "空容器 scaffold 不得命中/下钻");
+    assert.strictEqual(r.lastRender.groupScaffolds, 1);
+    assert.strictEqual(r.lastRender.groupMaterializeSkipped, 1);
+    assert.strictEqual(r.lastRender.edges, 0, "presentation-only 空容器不得改变语义边统计");
+    assert.strictEqual(r.lastRender.presentationLinkBareDraws, 0);
     r.dispose();
   });
 

@@ -205,4 +205,24 @@ def test_vm_data_edges_remain_the_only_directed_semantic_edges() -> None:
     assert "this._presentation" not in body
 
 
+def test_empty_presentation_group_does_not_materialize_as_clickable_cluster() -> None:
+    """2026-11-26：空 demo 容器（如 L_ASSOC）只能按通用 materialize 规则消失/降级，
+    不得按具体 group id 写特例，也不得进入 pick/statistics。
+    """
+    renderer = RENDERER.read_text(encoding="utf-8")
+    scene_path = ROOT / "src/memoria/ui/static/app/js/graph-multilevel/render-scene.js"
+    scene = scene_path.read_text(encoding="utf-8")
+    assert "L_ASSOC" not in renderer
+    assert "L_ASSOC" not in scene
+    assert "demo:L_ASSOC" not in renderer
+    assert "_presentationGroupLinks" in renderer
+    assert "groupMaterializeSkipped" in renderer
+    assert 'render_kind: scaffold ? "group-scaffold" : "group"' in renderer
+    assert 'node.renderKind === "group-scaffold"' in renderer
+    assert "group.materialize === false" in scene
+    assert "this.materialize = spec.materialize !== false" in scene
+    assert 'hitPolicy: group.render_kind === "group-scaffold" ? "none" : "drill"' in scene
+    assert "renderKind: group.render_kind" in scene
+
+
 

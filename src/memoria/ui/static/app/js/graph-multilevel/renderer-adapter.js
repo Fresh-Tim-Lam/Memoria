@@ -200,6 +200,9 @@
         presentation_only: true,
         container: g.container === true,
         empty_container: g.empty_container === true,
+        // 2026-11-26：presentation group 的物化由 VM 权威成员 + group-group 结构链决定；
+        // render_kind 供 RenderScene/painter 通用消费，禁止按具体 group id 特判。
+        render_kind: "group",
         // task-391 rev26：presentation 固定初值（空容器排布）；渲染后仍可被力/拖拽移动。
         x: Number.isFinite(Number(g.x)) ? Number(g.x) : null,
         y: Number.isFinite(Number(g.y)) ? Number(g.y) : null,
@@ -1012,16 +1015,45 @@
       const shown = new Set(
         [...this._nodeById.values()].filter((n) => n.presence === "shown").map((n) => n.id)
       );
-      this._groups = normalizeGroups(this._presentation).map((g) => ({
+      const rawGroups = normalizeGroups(this._presentation).map((g) => ({
         ...g,
         member_ids: g.member_ids.filter((id) => shown.has(id)),
-        // task-391 rev26：空容器（L0_2..L0_4）没有成员也必须保留（否则 demo 簇节点消失）
       })).filter((g) => g.member_ids.length > 0 || g.container);
+      // 2026-11-26：presentation group 的 materialize 依据（不写任何具体 group id）：
+      // - 有 shown 的 VM 成员 ⇒ 正常 materialize；
+      // - 空容器只有通过 presentation group↔group structure/container 链挂到
+      //   已 materialize 的组时，才保留为不可命中的视觉脚手架；孤立空容器直接 materialize=false。
+      const groupLinks = this._presentationGroupLinks();
+      const materialized = new Set(rawGroups.filter((g) => g.member_ids.length > 0).map((g) => g.group_id));
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const g of rawGroups) {
+          if (materialized.has(g.group_id) || g.member_ids.length > 0) continue;
+          if (groupLinks.some(([a, b]) => (a === g.group_id && materialized.has(b))
+            || (b === g.group_id && materialized.has(a)))) {
+            materialized.add(g.group_id);
+            changed = true;
+          }
+        }
+      }
+      this._groupMaterializeSkipped = rawGroups.filter((g) => !materialized.has(g.group_id)).length;
+      this._groups = rawGroups
+        .filter((g) => materialized.has(g.group_id))
+        .map((g) => {
+          const scaffold = g.member_ids.length === 0;
+          return {
+            ...g,
+            materialize: true,
+            render_kind: scaffold ? "group-scaffold" : "group",
+          };
+        });
+      this._groupScaffoldCount = this._groups.filter((g) => g.render_kind === "group-scaffold").length;
       // 显式 demo 容器（如 L0_1）默认折叠：当前层只显示容器节点，成员进入子图后才显示。
       // task-391 rev29 B：全展开（setExpandAll(true)）时改为展开，同一时刻只保留一个 L0_x 表达。
       for (const g of this._groups) {
         if (!g.container) continue;
-        const canExpand = (g.member_ids || []).length > 0;
+        const canExpand = (g.member_ids || []).length > 0 && g.render_kind !== "group-scaffold";
         if (!this._expandAll || !canExpand) this._collapsedGroups.add(g.group_id);
         else this._collapsedGroups.delete(g.group_id);
       }
@@ -1031,6 +1063,22 @@
       // task-391 rev47：父容器折叠时，子簇（如 L0_1_C1）不在父站散落；进入其父组子站后再显示。
       this._groups = this._groups.filter((g) => !this._groupHasCollapsedAncestor(g.group_id));
       return this._groups;
+    }
+
+    /** presentation-only structure/container group↔group 链；用于空容器脚手架物化判定。 */
+    _presentationGroupLinks() {
+      const links = (this._presentation && Array.isArray(this._presentation.links)) ? this._presentation.links : [];
+      const out = [];
+      for (const link of links) {
+        if (!link) continue;
+        const kind = String(link.kind || "structure").toLowerCase();
+        if (kind !== "structure" && kind !== "container") continue;
+        const source = String(link.source || ""), target = String(link.target || "");
+        if (!source.startsWith("group:") || !target.startsWith("group:")) continue;
+        const a = source.slice(6), b = target.slice(6);
+        if (a && b) out.push([a, b]);
+      }
+      return out;
     }
 
     /** 当前被折叠组隐藏的成员（边/标签/节点都跳过）；支持 parent/child 多级组。 */
@@ -2147,8 +2195,30 @@
     /** 折叠组节点（presentation group → hexagon + 成员数徽标）。 */
     _paintGroupCluster(ctx, node, view) {
       const calls = view.calls || { nodes: 0, labels: 0, text: 0 };
+      if (node.materialize === false) return;
       const group = node.group;
       if (!group) return;
+      // 空 presentation 容器只允许做 presentation-only 脚手架：无 glow、无成员徽标、不可命中。
+      if (node.renderKind === "group-scaffold") {
+        const radius = node.radius;
+        drawHexagon(ctx, node.x, node.y, radius);
+        ctx.strokeStyle = "rgba(139,148,158,0.55)";
+        ctx.lineWidth = 1;
+        if (ctx.setLineDash) ctx.setLineDash([3, 3]);
+        if (ctx.stroke) ctx.stroke();
+        if (ctx.setLineDash) ctx.setLineDash([]);
+        if (ctx.fillText) {
+          ctx.font = VISUAL.labelFont;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "top";
+          const ctext = truncateTextWidth(ctx, String(node.label || ""), Math.max(40, radius * 2 + 8));
+          ctx.fillStyle = VISUAL.nodeMuted || "#8b949e";
+          ctx.fillText(ctext, node.x, node.y + radius + 4);
+          calls.labels += 1;
+        }
+        calls.nodes += 1;
+        return;
+      }
       const radius = node.radius;
       const nodeId = String(node.id || `group:${String(group.group_id)}`);
       const hovered = !!this._hoverId && this._hoverId === nodeId;
@@ -2650,6 +2720,8 @@
         shownNodes: [...this._nodeById.values()].filter((n) => n.presence === "shown").length,
         shownEdges: this._edgeList.length,
         groups: this._groups.length,
+        groupScaffolds: this._groupScaffoldCount || 0,
+        groupMaterializeSkipped: this._groupMaterializeSkipped || 0,
         collapsedGroups: [...this._collapsedGroups],
         focusNode: this._focusNodeId,
         hiddenMembers: hidden.size,

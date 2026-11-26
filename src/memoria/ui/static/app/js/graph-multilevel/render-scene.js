@@ -55,6 +55,9 @@
       this.id = String(spec.id || "");
       this.kind = spec.kind || "kp";
       this.drawKind = spec.drawKind || this.kind;
+      this.renderKind = spec.renderKind || this.drawKind;
+      // presentation-only 空容器不得物化为可点击 cluster；materialize=false 的 spec 不进入场景。
+      this.materialize = spec.materialize !== false;
       this.shape = spec.shape || (this.kind === "kp" ? "circle" : "hexagon");
       this.layer = spec.layer || "foreground";
       this.hitPolicy = spec.hitPolicy || "select";
@@ -309,6 +312,7 @@
       for (const group of groups) {
         const groupId = String(group.group_id || "");
         if (!groupId || !collapsed.has(groupId)) continue;
+        if (group.materialize === false) continue;
         if (typeof input.hasCollapsedAncestor === "function" && input.hasCollapsedAncestor(groupId)) continue;
         const id = `group:${groupId}`;
         const members = (group.member_ids || []).map(String);
@@ -335,8 +339,12 @@
         }
         if (!center && !this.nodes.has(id)) continue;
         specs.push({
-          id, kind: "cluster", drawKind: "group", shape: "hexagon", layer: "foreground",
-          hitPolicy: "drill", label: input.groupLabelOf ? input.groupLabelOf(group) : groupId,
+          id, kind: "cluster", drawKind: "group", renderKind: group.render_kind || "group",
+          shape: "hexagon", layer: "foreground",
+          // 空 presentation 容器即使保留视觉脚手架也绝不能命中/下钻（不是知识点 cluster）。
+          hitPolicy: group.render_kind === "group-scaffold" ? "none" : "drill",
+          materialize: true,
+          label: input.groupLabelOf ? input.groupLabelOf(group) : groupId,
           radius: num(radiusOf({ kind: "cluster", group }), 12), group,
           x: center ? center.x : undefined, y: center ? center.y : undefined,
         });
@@ -405,6 +413,9 @@
         if (node) {
           node.kind = spec.kind;
           node.drawKind = spec.drawKind;
+          node.drawKind = spec.drawKind;
+          node.renderKind = spec.renderKind || spec.drawKind;
+          node.materialize = spec.materialize !== false;
           node.shape = spec.shape;
           node.layer = spec.layer;
           node.hitPolicy = spec.hitPolicy;
