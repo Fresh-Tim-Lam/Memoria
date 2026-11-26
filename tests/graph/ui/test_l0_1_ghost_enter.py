@@ -225,17 +225,26 @@ def test_empty_presentation_group_does_not_materialize_as_clickable_cluster() ->
     assert "renderKind: group.render_kind" in scene
 
 
-def test_selection_highlight_is_separate_overlay_token_not_data_edge() -> None:
-    """2026-11-26：点击节点只能叠加“选中高亮 token”，不得改变数据边集合/统计。"""
+def test_hover_highlight_is_separate_overlay_and_has_exit_logic() -> None:
+    """2026-11-26：边高亮只由 hover 驱动；click 不驱动；hover 退出逻辑完整。"""
     src = RENDERER.read_text(encoding="utf-8")
-    assert 'selectionEdge: "rgba(88,166,255,0.22)"' in src
-    assert "selectionEdgeWidth: 6" in src
-    assert "const highlightIncident = incident || selectionIncident || groupIncident;" in src
-    assert "this._selectionHighlightDraws = 0" in src
-    assert "this._selectionHighlightDraws += 1" in src
-    assert "selectionHighlightDraws: this._selectionHighlightDraws || 0" in src
-    assert "focusId || selectionActive ? VISUAL.edgeAlphaActive" not in src
-    assert "incident || selectionIncident || groupIncident) ? VISUAL.edgeWidthActive" not in src
+    assert 'hoverHighlight: "rgba(88,166,255,0.22)"' in src
+    assert "hoverHighlightWidth: 6" in src
+    assert "this._hoverEdgeId = null" in src
+    assert "const hoverNodeIncident = !!hoverNodeId" in src
+    assert "const hoverEdge = !!hoverEdgeId && edge.id === hoverEdgeId;" in src
+    assert "this._hoverHighlightDraws += 1" in src
+    assert "hoverHighlightDraws: this._hoverHighlightDraws || 0" in src
+    # click/selection 不得参与边高亮
+    assert "const highlightIncident = incident || selectionIncident || groupIncident;" not in src
+    assert "selectionHighlightDraws" not in src
+    # hover 退出：pointerleave / render / update / reset / resize 都清除
+    assert "pointerleave" in src
+    assert "clearHover()" in src
+    assert "this.clearHover();\n      this._camera = { x: 0, y: 0, scale: 1 };" in src
+    assert "render(container, vm, opts = {}) {\n      if (this._disposed) fail(\"GRAPH_INTERNAL\", \"Renderer 已 dispose\");\n      this.clearHover();" in src
+    assert "update(vm, opts) {\n      opts = opts || {};\n      if (this._disposed) fail(\"GRAPH_INTERNAL\", \"Renderer 已 dispose\");\n      this.clearHover();" in src
+    assert "_onContainerResize() {\n      this.clearHover();" in src
 
 
 

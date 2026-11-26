@@ -821,8 +821,8 @@ function run() {
     r.dispose();
   });
 
-  // ── 17. 2026-11-26：选中关联高亮不得伪装成新数据边（rule-proof-kb 010/011 回归）──
-  check("selection_highlight_is_overlay_token_not_new_data_edge", () => {
+  // ── 17. 2026-11-26：边高亮由 hover 驱动；click 不得产生边高亮 ────────────────
+  check("hover_highlight_and_exit_cases_do_not_change_data_edges", () => {
     const host = makeHost();
     const box = container();
     const vm = {
@@ -847,28 +847,91 @@ function run() {
     const beforeEdgeList = r._edgeList.map((e) => e.id).sort();
     const beforeRenderEdges = r.lastRender.edges;
     const ctx = r._ctx;
-    ctx.strokes.length = 0;
-    r._draw();
-    const baseBefore = ctx.strokes.filter((s) => s.strokeStyle === "#58a6ff" && Math.abs(s.lineWidth - 1.2) < 0.01);
-    assert.strictEqual(baseBefore.length, 2, "选中前两条 reference 数据边应按普通样式绘制");
+    const p = (id) => r.getPositions().get(id);
+    const moveTo = (pt) => { r._onPointerMove({ clientX: pt.x, clientY: pt.y }); r._draw(); };
+    const drawAndCount = () => {
+      ctx.strokes.length = 0;
+      r._draw();
+      return ctx.strokes.filter((s) => s.strokeStyle === "rgba(88,166,255,0.22)"
+        && Math.abs(s.lineWidth - 6) < 0.01);
+    };
+    const clickNode = (id) => {
+      r.selectNode(id);
+      r._draw();
+    };
 
-    r.selectNode("kp-aur-005");
-    assert.deepStrictEqual(r._edgeList.map((e) => e.id).sort(), beforeEdgeList, "选中不得改变数据边集合");
-    assert.strictEqual(r.lastRender.edges, beforeRenderEdges, "选中不得改变语义边统计");
-    assert.strictEqual(r.lastRender.selectionHighlightDraws, 2, "选中 005 应有 2 条关联高亮 token");
-    ctx.strokes.length = 0;
-    r._draw();
-    const baseAfter = ctx.strokes.filter((s) => s.strokeStyle === "#58a6ff" && Math.abs(s.lineWidth - 1.2) < 0.01);
-    const highlight = ctx.strokes.filter((s) => s.strokeStyle === "rgba(88,166,255,0.22)"
-      && Math.abs(s.lineWidth - 6) < 0.01);
-    assert.strictEqual(baseAfter.length, 2, "选中后数据边仍按原类型样式绘制，不改成新边");
-    assert.strictEqual(highlight.length, 2, "关联高亮必须是独立半透明无箭头 token");
-    assert.ok(highlight.every((s) => s.dash.length === 0), "关联高亮 token 必须是实线、无箭头");
-
-    r.selectNode("kp-aur-010");
+    // hover node 005 → 相邻两条 shown reference 边高亮
+    moveTo(p("kp-aur-005"));
+    assert.strictEqual(r._hoverId, "kp-aur-005");
+    assert.strictEqual(r._hoverEdgeId, null);
+    assert.strictEqual(r.lastRender.edges, beforeRenderEdges, "hover 不得改变语义边统计");
+    assert.strictEqual(r.lastRender.hoverHighlightDraws, 2, "hover 005 应高亮 2 条相邻 shown 边");
+    const hoverNodeTokens = drawAndCount();
+    assert.strictEqual(hoverNodeTokens.length, 2);
+    assert.ok(hoverNodeTokens.every((s) => s.dash.length === 0), "hover 高亮 token 必须实线、无箭头");
     assert.deepStrictEqual(r._edgeList.map((e) => e.id).sort(), beforeEdgeList);
-    assert.strictEqual(r.lastRender.selectionHighlightDraws, 1, "选中 010 只高亮已有的一条 reference 边");
-    assert.strictEqual(r.lastRender.edges, beforeRenderEdges, "选中 010 不得新增语义边");
+
+    // hover edge（两条 reference 之间任取一条）→ 只高亮该 shown 边
+    r.clearHover();
+    r._draw();
+    const a = p("kp-aur-005"), b = p("kp-aur-010");
+    moveTo({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    assert.strictEqual(r._hoverId, null);
+    assert.ok(r._hoverEdgeId, "hover 到边时应设置 _hoverEdgeId");
+    assert.strictEqual(r.lastRender.hoverHighlightDraws, 1, "hover 边只高亮该边");
+    assert.strictEqual(r.lastRender.edges, beforeRenderEdges);
+    assert.deepStrictEqual(r._edgeList.map((e) => e.id).sort(), beforeEdgeList);
+
+    // hover 另一节点 → 切换高亮，不累计
+    moveTo(p("kp-aur-011"));
+    assert.strictEqual(r._hoverId, "kp-aur-011");
+    assert.strictEqual(r._hoverEdgeId, null);
+    assert.strictEqual(r.lastRender.hoverHighlightDraws, 1, "hover 011 只高亮它的一条 shown 边");
+
+    // 空白 / mouseleave 退出
+    moveTo({ x: 1, y: 1 });
+    assert.strictEqual(r._hoverId, null);
+    assert.strictEqual(r._hoverEdgeId, null);
+    assert.strictEqual(r.lastRender.hoverHighlightDraws, 0);
+    moveTo(p("kp-aur-005"));
+    r._onPointerLeave();
+    r._draw();
+    assert.strictEqual(r._hoverId, null);
+    assert.strictEqual(r._hoverEdgeId, null);
+    assert.strictEqual(r.lastRender.hoverHighlightDraws, 0);
+
+    // click 只改选中/preview，不产生边高亮
+    r.clearHover();
+    r._draw();
+    const clickPt = p("kp-aur-005");
+    r._onPointerDown({ clientX: clickPt.x, clientY: clickPt.y, button: 0, pointerId: 1 });
+    r._onPointerUp({ pointerId: 1 });
+    assert.strictEqual(r._hoverId, null, "pointerdown/click 不得设置 hover");
+    assert.strictEqual(r.lastRender.hoverHighlightDraws, 0, "pointerdown/click 不得产生边高亮");
+    clickNode("kp-aur-005");
+    assert.strictEqual(r._selectedId, "kp-aur-005");
+    assert.strictEqual(r._hoverId, null);
+    assert.strictEqual(r.lastRender.hoverHighlightDraws, 0, "click/selected 不得驱动边高亮");
+    assert.strictEqual(r.lastRender.edges, beforeRenderEdges);
+    assert.deepStrictEqual(r._edgeList.map((e) => e.id).sort(), beforeEdgeList);
+
+    // 视图切换/导航渲染、reset、resize 后清除 hover
+    moveTo(p("kp-aur-005"));
+    r.render(box, vm);
+    assert.strictEqual(r._hoverId, null);
+    assert.strictEqual(r._hoverEdgeId, null);
+    moveTo(p("kp-aur-005"));
+    r.resetView();
+    assert.strictEqual(r._hoverId, null);
+    assert.strictEqual(r._hoverEdgeId, null);
+    moveTo(p("kp-aur-005"));
+    r.setPresentation(presentation);
+    assert.strictEqual(r._hoverId, null);
+    assert.strictEqual(r._hoverEdgeId, null);
+    moveTo(p("kp-aur-005"));
+    r._onContainerResize();
+    assert.strictEqual(r._hoverId, null);
+    assert.strictEqual(r._hoverEdgeId, null);
     r.dispose();
   });
 

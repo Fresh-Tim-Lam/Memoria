@@ -69,10 +69,10 @@
     edgeAlphaDim: 0.14,
     edgeWidth: 1.2,
     edgeWidthActive: 2.2,
-    // 2026-11-26：选中/悬停关联高亮必须是与数据边分离的视觉 token（无箭头、半透明），
-    // 不能通过改数据边 alpha/线宽伪装成一条“新边”。只沿已有 shown 数据边绘制。
-    selectionEdge: "rgba(88,166,255,0.22)",
-    selectionEdgeWidth: 6,
+    // 2026-11-26：悬停关联高亮必须是与数据边分离的视觉 token（无箭头、半透明），
+    // 只沿已有 shown 数据边绘制；click/selected 不驱动边高亮。
+    hoverHighlight: "rgba(88,166,255,0.22)",
+    hoverHighlightWidth: 6,
     arrowSize: 7,
     glow: 0.6,
   });
@@ -692,6 +692,7 @@
       this._drawScheduled = false;
       this._forceHold = false;
       this._hoverId = null;
+      this._hoverEdgeId = null;
       this._hollowNodeId = null;
       this._navAnchorId = null;
       this._fadeFrame = null;
@@ -734,6 +735,7 @@
 
     /** task-391 rev50：多级背景层（数组顺序=由近到远；第 0 层沿用 bg:<id>，第 N 层 bgN:<id>）。 */
     setBackgroundLayers(layers) {
+      this.clearHover();
       this._bgLayers = (Array.isArray(layers) ? layers : [])
         .map((l) => ({ nodes: Array.isArray(l.nodes) ? l.nodes : [], edges: Array.isArray(l.edges) ? l.edges : [] }))
         .filter((l) => l.nodes.length || l.edges.length);
@@ -920,6 +922,7 @@
 
     /** task-391 rev29 B：“全展开”时容器组展开（成员可见，容器只保留一个 envelope 表达）。 */
     setExpandAll(flag) {
+      this.clearHover();
       const next = flag === true;
       if (next === this._expandAll) return this._expandAll;
       this._expandAll = next;
@@ -961,6 +964,7 @@
      * 只用于视觉映射（连续半径/渐变/光晕），不参与 presence/裁剪。
      */
     setPresentation(presentation) {
+      this.clearHover();
       this._presentation = presentation || null;
       this._degreeInfo = normalizedDegrees(this._presentation && this._presentation.degrees);
       this._groups = normalizeGroups(this._presentation);
@@ -1151,6 +1155,7 @@
 
     /** 显式 reset（不清 pinned；双击空白/外部按钮可调用）。 */
     resetView() {
+      this.clearHover();
       this._camera = { x: 0, y: 0, scale: 1 };
       this._userAdjusted = false;
       if (this._ctx) this._draw();
@@ -1159,6 +1164,7 @@
 
     /** 显式 fit：按 shown 节点 bbox 适配容器；手动操作后不再自动调用。 */
     fitView(padding) {
+      this.clearHover();
       if (!this._scene.size() || !this._view.width || !this._view.height) return this.getViewState();
       const pad = Number.isFinite(padding) ? padding : 28;
       const hidden = this._hiddenMemberIds();
@@ -1321,6 +1327,7 @@
 
     render(container, vm, opts = {}) {
       if (this._disposed) fail("GRAPH_INTERNAL", "Renderer 已 dispose");
+      this.clearHover();
       if (container) this.container = container;
       if (!this.container) fail("GRAPH_INTERNAL", "缺少容器");
       this._lastVm = vm;
@@ -1369,6 +1376,7 @@
     update(vm, opts) {
       opts = opts || {};
       if (this._disposed) fail("GRAPH_INTERNAL", "Renderer 已 dispose");
+      this.clearHover();
       this._lastVm = vm;
       this._ensureResizeObserver();
       const model = this._project(vm);
@@ -1551,6 +1559,7 @@
     }
 
     _onContainerResize() {
+      this.clearHover();
       if (this._resizeTimer) clearTimeout(this._resizeTimer);
       this._resizeTimer = setTimeout(() => {
         this._resizeTimer = null;
@@ -1624,6 +1633,7 @@
       const move = (event) => this._onPointerMove(event);
       const up = (event) => this._onPointerUp(event);
       const cancel = (event) => this._onPointerUp(event);
+      const leave = () => this._onPointerLeave();
       const wheel = (event) => this._onWheel(event);
       const click = (event) => {
         this._clickSeenAt = Date.now();
@@ -1634,6 +1644,7 @@
       this.host.on(this._canvas, "pointermove", move);
       this.host.on(this._canvas, "pointerup", up);
       this.host.on(this._canvas, "pointercancel", cancel);
+      this.host.on(this._canvas, "pointerleave", leave);
       this.host.on(this._canvas, "wheel", wheel, { passive: false });
       this.host.on(this._canvas, "click", click);
       this.host.on(this._canvas, "dblclick", dbl);
@@ -1642,6 +1653,7 @@
         [this._canvas, "pointermove", move],
         [this._canvas, "pointerup", up],
         [this._canvas, "pointercancel", cancel],
+        [this._canvas, "pointerleave", leave],
         [this._canvas, "wheel", wheel],
         [this._canvas, "click", click],
         [this._canvas, "dblclick", dbl]
@@ -1719,7 +1731,8 @@
       };
       if (rn) {
         // task-384/391：pointerdown 命中任何节点立即 pin（统一拖拽入口）
-        this._hoverId = rn.id;
+        // 2026-11-26：pointerdown/click 不是 hover，不得因点击产生边高亮。
+        this._hoverEdgeId = null;
         this._scene.beginDrag(rn);
         // task-385：拖拽期间模拟常驻（参考 3D：pointerdown setDragNode + 持续模拟）
         this._forceHold = true;
@@ -1772,11 +1785,32 @@
       const world = this._screenToWorld(screen.x, screen.y);
       const rn = this._scene.pick(world.x, world.y);
       const id = rn ? rn.id : null;
-      if (id !== this._hoverId) {
+      const hoveredEdge = rn ? null : this._pickEdge(world.x, world.y);
+      const edgeId = hoveredEdge ? hoveredEdge.id : null;
+      if (id !== this._hoverId || edgeId !== this._hoverEdgeId) {
         this._hoverId = id;
+        this._hoverEdgeId = edgeId;
         this._requestDraw();
-        this._emit("hover", id ? { node_id: id, kind: rn.kind } : { node_id: null, kind: null });
+        this._emit("hover", {
+          node_id: id,
+          kind: rn ? rn.kind : null,
+          edge_id: edgeId,
+        });
       }
+    }
+
+    /** 悬停退出：mouseleave/空白/节点另切/边另切/视图重算统一清空。 */
+    clearHover() {
+      const had = this._hoverId != null || this._hoverEdgeId != null;
+      this._hoverId = null;
+      this._hoverEdgeId = null;
+      if (had) this._requestDraw();
+      return had;
+    }
+
+    _onPointerLeave() {
+      // 拖拽中仍由 pointer capture 维持；仅清悬停高亮，不取消拖拽。
+      this.clearHover();
     }
 
     _onPointerUp(event) {
@@ -2596,9 +2630,11 @@
       }
 
       // 边：只画 shown；折叠组成员隐藏；关系类型用线型/颜色区分
-      const selectedId = this._selectedId;
-      const selectionActive = !!(selectedId || selectedGroupId);
-      this._selectionHighlightDraws = 0;
+      // 2026-11-26：边高亮只由 hover 驱动（hover 节点→相邻 shown 边；hover 边→该边）。
+      // click/selected 只改变节点选中/preview，绝不产生边高亮。
+      const hoverNodeId = this._hoverId;
+      const hoverEdgeId = this._hoverEdgeId;
+      this._hoverHighlightDraws = 0;
       for (const edge of this._edgeList) {
         const ends = edgeEndpoints(edge.id);
         if (!ends) continue;
@@ -2606,35 +2642,29 @@
         const a = this._scene.get(ends.source);
         const b = this._scene.get(ends.target);
         if (!a || !b) continue;
-        const selectionIncident = !!selectedId
-          && (ends.source === selectedId || ends.target === selectedId);
-        const groupIncident = !!selectedGroupId
-          && this._selectedNeighbors.has(ends.source) && this._selectedNeighbors.has(ends.target);
-        const incident = !!focusId && (ends.source === focusId || ends.target === focusId);
-        const highlightIncident = incident || selectionIncident || groupIncident;
+        const hoverNodeIncident = !!hoverNodeId
+          && (ends.source === hoverNodeId || ends.target === hoverNodeId);
+        const hoverEdge = !!hoverEdgeId && edge.id === hoverEdgeId;
+        const highlighted = hoverNodeIncident || hoverEdge;
+        const hoverActive = !!(hoverNodeId || hoverEdgeId);
         // 2026-11-15：association/extend 边是“联想关系”的主视觉，任何情况下不透明化。
-        const dim = edge.type === "extend"
-          ? false
-          : (selectionActive
-            ? !(selectionIncident || groupIncident)
-            : !!focusId && !incident);
-        // 数据边外观不因点击/hover 改变（否则会被误读成新增数据边）；
-        // 关联高亮单独画无箭头半透明 token，只叠加在已有 shown 边上。
+        const dim = edge.type === "extend" ? false : (hoverActive && !highlighted);
+        // 数据边外观不因 click/hover 改变；高亮单独画无箭头半透明 token。
         const alpha = dim ? VISUAL.edgeAlphaDim
           : (edge.type === "extend" ? 0.95 : VISUAL.edgeAlpha);
         const lineWidth = edge.type === "extend" ? 2.4 : VISUAL.edgeWidth;
         const padR = Math.max(radiusOf(ends.source), radiusOf(ends.target));
-        if (highlightIncident) {
+        if (highlighted) {
           ctx.save?.();
-          ctx.strokeStyle = VISUAL.selectionEdge;
-          ctx.lineWidth = VISUAL.selectionEdgeWidth;
+          ctx.strokeStyle = VISUAL.hoverHighlight;
+          ctx.lineWidth = VISUAL.hoverHighlightWidth;
           if (ctx.setLineDash) ctx.setLineDash([]);
           ctx.beginPath();
           ctx.moveTo(a.x, a.y);
           ctx.lineTo(b.x, b.y);
           ctx.stroke();
           ctx.restore?.();
-          this._selectionHighlightDraws += 1;
+          this._hoverHighlightDraws += 1;
         }
         drawDirectedEdge(
           ctx, a.x, a.y, b.x, b.y, padR,
@@ -2747,7 +2777,7 @@
         presentationLinkUnmatched: this._presentationLinkUnmatched || 0,
         presentationLinkBareDraws: this._presentationLinkBareDraws || 0,
         presentationHintDraws: this._presentationHintDraws || 0,
-        selectionHighlightDraws: this._selectionHighlightDraws || 0,
+        hoverHighlightDraws: this._hoverHighlightDraws || 0,
         groupLabelCount: (this._groupLabelBoxes || []).length,
         labelLayout: this._labelLayout ? {
           visibleCount: this._labelLayout.visibleCount,
