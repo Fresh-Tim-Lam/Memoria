@@ -1910,18 +1910,33 @@ async function call(fn, ...args) {
   function multilevelVmScopedGroupMembers(entry, candidateIds) {
     const out = new Set();
     const vmIds = new Set((entry?.vm?.nodes || []).map((n) => String(n.id)));
+    const candidates = new Set();
     for (const raw of candidateIds || []) {
       const id = String(raw);
-      if (vmIds.has(id)) out.add(id);
+      if (vmIds.has(id)) { out.add(id); candidates.add(id); }
     }
+    // contain 只从**候选成员**向下派生其子成员；不得把全库 contain 连通分量塞进当前组。
     for (const edge of entry?.vm?.edges || []) {
       if (String(edge?.type || "") !== "contain") continue;
       const ends = multilevelEdgeEnds(edge);
       if (!ends) continue;
-      if (vmIds.has(String(ends.source))) out.add(String(ends.source));
-      if (vmIds.has(String(ends.target))) out.add(String(ends.target));
+      const src = String(ends.source);
+      const tgt = String(ends.target);
+      if (candidates.has(src) && vmIds.has(tgt)) { out.add(tgt); candidates.add(tgt); }
     }
     return out;
+  }
+
+  /** child focus 的 in-scope extend target（一跳；只读 VM，不读 presentation）。 */
+  function multilevelOneHopExtendTargetIds(entry, focusId) {
+    const ids = new Set([String(focusId || "")]);
+    for (const edge of entry?.vm?.edges || []) {
+      if (String(edge?.type || "") !== "extend") continue;
+      const ends = multilevelEdgeEnds(edge);
+      if (!ends) continue;
+      if (String(ends.source) === String(focusId)) ids.add(String(ends.target));
+    }
+    return ids;
   }
 
   /** 视觉子组：只把 presentation child group 投影给子站显示；成员交集仍由 VM 作用域决定。 */
@@ -1979,7 +1994,12 @@ async function call(fn, ...args) {
     for (const n of nodes) {
       const id = String(n.id);
       const score = Number(degrees[id]) || 0;
-      if (score > bestScore) { best = id; bestScore = score; }
+      // canonical tie-break：同 degree 取最小 id（与后端 default focus 的 canonical id 规则一致），
+      // 不依赖 VM 数组偶然顺序。
+      if (score > bestScore || (score === bestScore && (best === null || id.localeCompare(best) < 0))) {
+        best = id;
+        bestScore = score;
+      }
     }
     return best;
   }
@@ -2220,21 +2240,34 @@ async function call(fn, ...args) {
     // presentation group 只提供视觉候选；成员资格必须由当前站 VM 权威过滤/contain 派生。
     const candidateMembers = multilevelGroupMembers(current.presentation, groupId);
     const members = multilevelVmScopedGroupMembers(current, candidateMembers);
-    const nodes = (current.vm?.nodes || [])
+    // 成员节点先限定在权威 VM 内；child focus 由成员子图的 degree + canonical tie-break 决定，
+    // 不依赖 VM 数组顺序/demo id。
+    const memberNodes = (current.vm?.nodes || [])
       .filter((n) => members.has(String(n.id)))
       .map((n) => ({ ...n, presence: "shown" }));
-    // 无权威 VM 成员 ⇒ 不造空 leaf：只预览/blocked（调用方已先打开小窗）。
-    if (!nodes.length) {
+    if (!memberNodes.length) {
       state.graphMultilevel.lastBlockedReason = "group_station_no_authoritative_members";
       return false;
     }
+    const childFocusId = multilevelHighestDegreeNode({ ...current.vm, nodes: memberNodes }, current.presentation);
+    // 组站语义 = 成员 + child focus 的一跳邻域（与后端 focus+hop=1 admission 对齐；
+    // 008/009 等 extend target 因此 shown，005 自身仍只 preview）。
+    const scoped = new Set(members);
+    if (childFocusId) {
+      for (const nid of multilevelOneHopExtendTargetIds(current, childFocusId)) {
+        if ((current.vm?.nodes || []).some((n) => String(n.id) === String(nid))) scoped.add(String(nid));
+      }
+    }
+    const nodes = (current.vm?.nodes || [])
+      .filter((n) => scoped.has(String(n.id)))
+      .map((n) => ({ ...n, presence: "shown" }));
     const edges = [];
     const crossEdges = [];
     for (const e of current.vm?.edges || []) {
       const ends = multilevelEdgeEnds(e);
       if (!ends) continue;
-      const a = members.has(String(ends.source));
-      const b = members.has(String(ends.target));
+      const a = scoped.has(String(ends.source));
+      const b = scoped.has(String(ends.target));
       if (a && b) edges.push({ ...e, presence: "shown" });
       else if (a || b) crossEdges.push({ ...e, presence: "shown" });
     }
@@ -2244,7 +2277,6 @@ async function call(fn, ...args) {
     // 父站 L0_1 组身份映射为子站 hub 节点（node-001），其余父站连线不带入。
     const childIds = new Set(nodes.map((n) => String(n.id)));
     const childGroupIds = new Set(childGroups.map((g2) => `group:${String(g2.group_id)}`));
-    const childFocusId = multilevelHighestDegreeNode({ ...current.vm, nodes }, childPresentation);
     const childLinks = (current.presentation?.links || [])
       .map((ln) => {
         let source = String(ln.source || "");
@@ -2672,12 +2704,14 @@ async function call(fn, ...args) {
     };
     if (!id) return { ...base, destination: "blocked", reason: "no_node" };
     if (owners.length > 1) return { ...base, destination: "blocked", reason: "multi_membership" };
-    // 根 LL 原生成员：在本站点击不导航（保留现有 LL 行为）。
-    if (node?.root_native && node?.is_root_station) {
+    const isRootStation = !!node?.is_root_station;
+    // 根 LL 原生成员：以权威 membership_status=member 为准；旧后端无字段时退回可见 scene 判据。
+    if (isRootStation && (authority.membershipStatus === "member"
+      || (!authority.hasSubgraphField && node?.root_native))) {
       return { ...base, destination: "blocked", reason: "native_member", role: "member" };
     }
-    // 深层站点的 LL 原生成员（如 node-002）：结构事实优先，目的地复用 LL 祖先（不新增第二份 LL）。
-    if (node?.root_native) {
+    // 深层站点的 LL 原生成员（如 node-002）：无权威入口时复用 LL 祖先（不新增第二份 LL）。
+    if (!isRootStation && node?.root_native && !authority.hasAuthoritativeEntry) {
       return {
         ...base,
         destination: "ll_subgraph",
@@ -2699,7 +2733,7 @@ async function call(fn, ...args) {
       }
       return {
         ...base,
-        destination: node?.root_native ? "ll_subgraph" : "association_leaf",
+        destination: (node?.root_native && !isRootStation) ? "ll_subgraph" : "association_leaf",
         role: "one_hop",
         authority: "subgraph_ref",
         edge: incomingEdge || undefined,
@@ -3475,7 +3509,6 @@ async function call(fn, ...args) {
           openGraphEditorJumpPreview(node_id);
           return;
         }
-        openGraphEditorJumpPreview(node_id);
         // rev53：目的地判定**单一函数**（与 enterMultilevelNode 共用 resolveDestination）。
         // extend target/显式 subgraph ⇒ 可导航；extend source 不改成员身份；多归属禁用。
         const component = multilevelReferenceComponent(node_id, curEntry);
@@ -3502,6 +3535,12 @@ async function call(fn, ...args) {
           curEntry?.vm?.dimension_id || rootPayload.vm?.dimension_id,
           memberships
         );
+        // preview 与导航解耦：reference-only（subgraph_ref=null 且无 extend）不弹跳转小窗；
+        // 成员（含 005）与可导航目标保留预览。
+        const shouldPreview = destination.destination !== "blocked"
+          || nodeRecord.membership_status === "member"
+          || destination.reason === "multi_membership";
+        if (shouldPreview) openGraphEditorJumpPreview(node_id);
         const wantsSubgraph = destination.destination !== "blocked"
           && !sameAsCurrentOrigin && !sameComponent;
         if (wantsSubgraph) {

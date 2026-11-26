@@ -345,3 +345,26 @@ def test_backend_authority_fields_priority_and_conflict() -> None:
     assert "node.display_role" not in src
     assert "display_role" not in resolver
     assert "membership_status" in src and "subgraph_ref" in src
+
+def test_group_child_focus_canonical_tiebreak_and_one_hop() -> None:
+    """rule-proof-kb：组站 child focus 不得按 VM 数组顺序/demo id，必须 degree+canonical tie-break。
+
+    - `multilevelHighestDegreeNode` 同 degree 取 canonical 最小 id（与后端 default focus 一致）；
+    - `multilevelVmScopedGroupMembers` 的 contain 派生只允许候选成员向下，不拉全库 contain 分量；
+    - 组站 child focus 由成员子图计算，再纳入 child focus 的 in-scope extend target（008/009 等一跳）；
+    - 组站成员/边仍来自权威 VM；presentation 只作视觉候选。
+    """
+    src = _src()
+    degree = src[src.index("function multilevelHighestDegreeNode("):]
+    degree = degree[:degree.index("function multilevelEdgeEnds(")]
+    assert "score === bestScore" in degree
+    assert "id.localeCompare(best) < 0" in degree
+    scoped = src[src.index("function multilevelVmScopedGroupMembers("):]
+    scoped = scoped[:scoped.index("function multilevelOneHopExtendTargetIds(")]
+    assert "candidates.has(src)" in scoped
+    assert "vmIds.has(tgt)" in scoped
+    assert "multilevelOneHopExtendTargetIds(current, childFocusId)" in src
+    enter = src[src.index("function enterMultilevelGroup("):]
+    enter = enter[:enter.index("\n  function ", 10)]
+    assert enter.index("const memberNodes") < enter.index("multilevelOneHopExtendTargetIds(current, childFocusId)")
+    assert 'String(edge?.type || "") !== "extend"' in src
