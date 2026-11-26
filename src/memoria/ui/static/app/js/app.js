@@ -1868,6 +1868,10 @@ async function call(fn, ...args) {
     const rect = canvas.getBoundingClientRect();
     // 每个节点用独立的虚拟锚点：既避免 linkPanel 把“同一 canvas”误判成同一锚点而
     // 交替打开/关闭，也让“点小窗外的画布”能按 outside 规则关闭（anchor.contains=false）。
+    // rev65：预置默认 prefs，避免首次 preview 因异步 get_ui_settings 竞态导致 panel 延迟。
+    if (!state.linkPanelPrefs) {
+      state.linkPanelPrefs = { x: null, y: null, w: null, h: null, mode: "preview", pinned: false };
+    }
     const anchor = {
       getBoundingClientRect: () => rect,
       setAttribute: () => {},
@@ -2113,6 +2117,225 @@ async function call(fn, ...args) {
     bar.hidden = stack.length === 0;
   }
 
+
+  // ── rev65（ABCDE 投影模型）：折叠端边投影 / 成员边还原 / 返回通道 ─────────────
+  function multilevelSceneIdSet() {
+    const r = state.graphMultilevel?.mounted?.renderer;
+    return new Set(r && r.getPositions ? [...r.getPositions().keys()].map(String) : []);
+  }
+
+  function multilevelStructuralParents(vm) {
+    const parents = new Map();
+    for (const edge of vm?.edges || []) {
+      if (String(edge?.type || "") !== "contain") continue;
+      const ends = multilevelEdgeEnds(edge);
+      if (!ends) continue;
+      const src = String(ends.source), tgt = String(ends.target);
+      if (!parents.has(tgt)) parents.set(tgt, []);
+      parents.get(tgt).push(src);
+    }
+    return parents;
+  }
+
+  /** presentation group 仅作“VM 容器节点 → 可见 cluster 绘制 id”的视觉映射；不提供成员资格。 */
+  function multilevelVisualGroupClusterMap(entry, sceneIds) {
+    const map = new Map();
+    const clusters = [];
+    for (const g of entry?.presentation?.groups || []) {
+      if (!g?.container) continue;
+      const visual = `group:${String(g.group_id)}`;
+      if (!sceneIds.has(visual)) continue;
+      const memberIds = (g.member_ids || []).map(String);
+      for (const mid of memberIds) map.set(mid, visual);
+      clusters.push({ visualId: visual, groupId: String(g.group_id), candidateMembers: memberIds });
+    }
+    return { map, clusters };
+  }
+
+  /** 当前站 VM 的 contain(structural) 祖先链（不以 presentation.member_ids 作为祖先）。 */
+  function multilevelProjectionOwners(entry) {
+    const vm = entry?.vm || {};
+    const sceneIds = multilevelSceneIdSet();
+    const parents = multilevelStructuralParents(vm);
+    const byId = new Map((vm.nodes || []).map((n) => [String(n.id), n]));
+    const { map: visualMap, clusters } = multilevelVisualGroupClusterMap(entry, sceneIds);
+    const ownerOf = (rawId) => {
+      let cur = String(rawId || "");
+      const seen = new Set();
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        if (sceneIds.has(cur)) return cur;
+        const visual = visualMap.get(cur);
+        if (visual && sceneIds.has(visual)) return visual;
+        const ps = parents.get(cur) || [];
+        if (!ps.length) return null;
+        cur = ps[0];
+      }
+      return null;
+    };
+    return { ownerOf, parents, byId, sceneIds, visualMap, clusters };
+  }
+
+  function multilevelProjectedEdgeId(sourceEdgeIds, src, tgt, type) {
+    return `proj|${(sourceEdgeIds || []).join("+")}|${src}|${tgt}|${String(type || "reference")}`;
+  }
+
+  /**
+   * rev65：当前站投影总入口。只读 VM shown 非 contain 边 + contain 祖先链 + 当前站；
+   * presentation groups 只用于“VM cluster -> 可见 cluster 绘制 id”视觉映射；不写 VM/_edgeList。
+   */
+  function multilevelBuildStationProjection(entry) {
+    const vm = entry?.vm || {};
+    const owners = multilevelProjectionOwners(entry);
+    const projected = new Map();
+    const diagnostics = [];
+    if (!owners.clusters.length) {
+      diagnostics.push({
+        code: "PROJECTION_NO_AUTHORITATIVE_ANCESTOR",
+        detail: "no visible VM contain ancestor cluster in current station",
+      });
+    }
+    for (const edge of vm.edges || []) {
+      if (String(edge?.type || "") === "contain") continue;
+      const ends = multilevelEdgeEnds(edge);
+      if (!ends) continue;
+      const src = owners.ownerOf(ends.source);
+      const tgt = owners.ownerOf(ends.target);
+      if (!src || !tgt) continue;
+      const srcHidden = !owners.sceneIds.has(String(ends.source));
+      const tgtHidden = !owners.sceneIds.has(String(ends.target));
+      // 只投影 shown 边，或“一个端点是可见节点、另一个端点被折叠隐藏”的成员边。
+      if (String(edge.presence || "") !== "shown" && !(srcHidden !== tgtHidden)) continue;
+      if (src === tgt) continue;
+      const type = String(edge.type || "reference");
+      const key = `${src}|${tgt}|${type}`;
+      const prev = projected.get(key);
+      if (prev) prev.sourceEdgeIds.push(String(edge.id));
+      else projected.set(key, {
+        id: multilevelProjectedEdgeId([String(edge.id)], src, tgt, type),
+        src, tgt, type,
+        sourceEdgeIds: [String(edge.id)],
+        projection: tgt.startsWith("group:") ? "member_to_cluster"
+          : (src.startsWith("group:") ? "cluster_to_member" : "member_to_member"),
+        semantic: false, isDataEndpoint: false, hitPolicy: "select",
+        external: false, viewLevel: String(entry?.vm?.level_id || ""),
+      });
+    }
+    const edges = [...projected.values()];
+    const visualLinks = edges
+      .filter((e) => e.src.startsWith("group:") || e.tgt.startsWith("group:"))
+      .map((e) => ({ source: e.src, target: e.tgt, kind: "structure", projection: true,
+        sourceEdgeIds: e.sourceEdgeIds.slice() }));
+    const clusters = owners.clusters.map((c) => {
+      const cls = { visualId: c.visualId, groupId: c.groupId, clusterVmId: null, hiddenMemberIds: [] };
+      for (const edge of vm.edges || []) {
+        if (String(edge?.type || "") !== "contain") continue;
+        const ends = multilevelEdgeEnds(edge);
+        if (!ends) continue;
+        if (c.candidateMembers.includes(String(ends.source))) { cls.clusterVmId = String(ends.source); break; }
+      }
+      for (const mid of c.candidateMembers) {
+        let cur = mid; const seen = new Set();
+        while (cur && !seen.has(cur)) {
+          seen.add(cur);
+          const ps = owners.parents.get(cur) || [];
+          if (ps.some((pp) => pp === cls.clusterVmId || c.candidateMembers.includes(pp))) {
+            cls.hiddenMemberIds.push(mid); break;
+          }
+          cur = ps[0] || null;
+        }
+      }
+      return cls;
+    });
+    for (const cluster of clusters) {
+      const hasProjected = edges.some((e) => e.src === cluster.visualId || e.tgt === cluster.visualId);
+      if (!hasProjected) diagnostics.push({
+        code: "PROJECTION_CLUSTER_NO_VISIBLE_EDGE",
+        cluster: cluster.visualId,
+        clusterVmId: cluster.clusterVmId,
+        detail: "visible cluster has no shown non-contain member edge to project",
+      });
+    }
+    return {
+      stationId: entry?.groupId ? `group:${String(entry.groupId)}` : null,
+      ownerOf: owners.ownerOf, edges, visualLinks, clusters, diagnostics,
+      returnChannel: entry?.returnChannel || null,
+    };
+  }
+
+  /** 渲染层就绪后重建投影（首帧 scene 可能尚未建立）；只更新 renderer presentation links。 */
+  function multilevelRefreshStationProjection(entry) {
+    const g = state.graphMultilevel;
+    const mounted = g?.mounted;
+    const drill = g?.drill;
+    if (!entry || !mounted?.renderer || !drill || drill.stack[drill.stack.length - 1] !== entry) return null;
+    // 组站 A 的投影由父站 sourceEdgeIds 展开生成，不能被“当前站本地投影”覆盖。
+    if (entry.groupId) return entry.stationProjection || null;
+    const projection = multilevelBuildStationProjection(entry);
+    entry.stationProjection = projection;
+    g.stationProjection = projection;
+    const links = [...(entry.presentation?.links || []), ...(projection.visualLinks || [])];
+    mounted.setPresentation({ ...(entry.presentation || {}), links });
+    mounted.renderer._draw?.();
+    return projection;
+  }
+
+  function multilevelReturnChannelFor(stationId, parentStationId, parentClusterId) {
+    return {
+      id: `return:${String(stationId || parentStationId || "station")}`,
+      kind: "return", stationId: stationId || null,
+      parentStationId: parentStationId || null, parentClusterId: parentClusterId || null,
+      label: "返回", semantic: false, isDataEndpoint: false, hitPolicy: "return",
+    };
+  }
+
+  /** 进入 A：按父投影 sourceEdgeIds 还原成员边；外部端点 external/ghost。 */
+  function multilevelExpandProjectedEdges(parentProjection, parentEntry, childEntry, groupId) {
+    const out = [];
+    if (!parentProjection || !parentEntry || !childEntry) return out;
+    const visualId = `group:${String(groupId)}`;
+    const cluster = (parentProjection.clusters || []).find((c) => c.visualId === visualId);
+    if (!cluster) return out;
+    const childIds = new Set((childEntry.vm?.nodes || []).map((n) => String(n.id)));
+    const seen = new Set();
+    for (const pe of parentProjection.edges || []) {
+      if (String(pe.src) !== visualId && String(pe.tgt) !== visualId) continue;
+      for (const eid of pe.sourceEdgeIds || []) {
+        const raw = (parentEntry.vm?.edges || []).find((e) => String(e.id) === eid);
+        if (!raw) continue;
+        const ends = multilevelEdgeEnds(raw); if (!ends) continue;
+        const s = String(ends.source), t = String(ends.target);
+        const rawType = String(raw.type || "reference");
+        const pairs = [[s, t], [t, s]];
+        for (const [other, target] of pairs) {
+          if (target !== cluster.clusterVmId && !cluster.hiddenMemberIds.includes(target)) continue;
+          if (other === target) continue;
+          const external = !childIds.has(other);
+          const projected = {
+            id: `expand|${eid}|${other}|${target}|${rawType}`,
+            src: other, tgt: target, type: rawType,
+            sourceEdgeIds: [eid],
+            projection: external ? "external_ghost" : "expanded_member",
+            semantic: false, isDataEndpoint: false, hitPolicy: "select",
+            external,
+          };
+          if (target === cluster.clusterVmId && rawType === "extend") {
+            childEntry.returnChannel = multilevelReturnChannelFor(
+              childEntry.groupId, parentEntry.groupId, cluster.clusterVmId
+            );
+            out.push({ ...projected, id: `return|${eid}|${other}`, tgt: childEntry.returnChannel.id,
+              kind: "return", projection: "return_channel", external: true });
+            continue;
+          }
+          const key = `${projected.src}|${projected.tgt}|${projected.type}`;
+          if (seen.has(key)) continue;
+          seen.add(key); out.push(projected);
+        }
+      }
+    }
+    return out;
+  }
+
   function applyMultilevelView(entry, opts = {}) {
     const g = state.graphMultilevel;
     const host = $("#graph-2d-multilevel-root");
@@ -2146,8 +2369,19 @@ async function call(fn, ...args) {
       entry.presentation = { ...entry.presentation, names };
     }
     g.presentation = entry.presentation;
-    mounted.setPresentation(entry.presentation);
+    // rev65：station projection 只喂 renderer 视觉层，不写 VM/_edgeList 数据边。
+    const stationProjection = entry.stationProjection || multilevelBuildStationProjection(entry);
+    entry.stationProjection = stationProjection;
+    g.stationProjection = stationProjection;
+    const projectionLinks = stationProjection.visualLinks || [];
+    const renderPresentation = projectionLinks.length
+      ? { ...entry.presentation, links: [...(entry.presentation?.links || []), ...projectionLinks] }
+      : entry.presentation;
+    mounted.setPresentation(renderPresentation);
     mounted.setFocusNode(entry.focusNodeId || null);
+    if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
+      window.setTimeout(() => { multilevelRefreshStationProjection(entry); }, 500);
+    }
     if (opts.fromBack && typeof mounted.renderer.update === "function") {
       // 返回上一站：只改显示节点；初值取当前背景层位置，然后让图谱力自己作用。
       mounted.renderer.update(entry.vm, {
@@ -2400,6 +2634,17 @@ async function call(fn, ...args) {
       // 返回时这一个节点以它离开画布时的位置作为力初值（不是整站 snapshot 还原）。
       returnSeed,
     };
+    // rev65：进入 A 时按父投影 sourceEdgeIds 还原成员边；外部 D 作为 ghost edge，E→唯一返回通道。
+    const parentProjection = current.stationProjection || multilevelBuildStationProjection(current);
+    const expandedEdges = multilevelExpandProjectedEdges(parentProjection, current, nextEntry, groupId);
+    nextEntry.stationProjection = {
+      edges: expandedEdges, visualLinks: [], clusters: [], diagnostics: [],
+      returnChannel: nextEntry.returnChannel || null,
+    };
+    const externalDraw = expandedEdges
+      .filter((e) => e.external && e.kind !== "return")
+      .map((e) => ({ source: e.src, target: e.tgt, type: e.type, external: true }));
+    if (externalDraw.length) nextEntry.backgroundEdges = [...(nextEntry.backgroundEdges || []), ...externalDraw];
     // 点击的簇节点留在原视图位置；子图入口节点钉在那里，其他节点自由排布。
     const anchorId = childFocusId;
     const anchor = originSceneNode && anchorId
@@ -3823,6 +4068,14 @@ async function call(fn, ...args) {
     syncMultilevelChrome(payload);
     ensureMultilevelDrill();
     renderMultilevelDrillbar();
+    // rev65：首屏 root 站渲染后重建 ABCDE 投影（首帧 scene 尚未建立时投影为空）。
+    if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
+      window.setTimeout(() => {
+        const drill = state.graphMultilevel?.drill;
+        const top = drill && drill.stack.length ? drill.stack[drill.stack.length - 1] : null;
+        if (top) multilevelRefreshStationProjection(top);
+      }, 600);
+    }
   }
 
   /** 需要整体重布局（resetSimulation）的力导向参数 */

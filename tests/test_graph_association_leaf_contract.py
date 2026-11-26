@@ -486,3 +486,81 @@ def test_reference_edge_never_produces_route() -> None:
     assert 'String(edge?.type || "") !== "extend"' not in route  # route 不按 reference 分支
     assert "reference" not in route
     assert 'destination: "reference_component"' not in src
+
+# ---------------------------------------------------------------- ABCDE station projection (rev65)
+def _projection_src(src: str) -> str:
+    return src
+
+
+def test_fx_projection_basic_and_direction() -> None:
+    """fx-projection-basic/direction：D→B 折叠为 D→A；B→D 投影为 A→D，不反转。"""
+    src = _src()
+    assert "function multilevelBuildStationProjection(entry)" in src
+    assert "sourceEdgeIds" in src
+    assert 'projection: tgt.startsWith("group:") ? "member_to_cluster"' in src
+    assert 'src.startsWith("group:") ? "cluster_to_member"' in src
+    # 方向由原边 owner(s)->owner(t) 决定，不做反转
+    assert "const src = owners.ownerOf(ends.source);" in src
+    assert "const tgt = owners.ownerOf(ends.target);" in src
+
+
+def test_fx_projection_aggregate() -> None:
+    """fx-projection-aggregate：同一 owner 对聚合，sourceEdgeIds 保留多条，展开逐条还原。"""
+    src = _src()
+    assert "prev.sourceEdgeIds.push(String(edge.id));" in src
+    assert "for (const eid of pe.sourceEdgeIds || [])" in src
+    assert "multilevelExpandProjectedEdges(" in src
+
+
+def test_fx_projection_return_channel() -> None:
+    """fx-return-channel：E→A 进入后只到唯一 returnChannel，不是 B/C，不是数据边。"""
+    src = _src()
+    assert "function multilevelReturnChannelFor(" in src
+    assert 'kind: "return"' in src
+    assert "semantic: false" in src
+    assert "isDataEndpoint: false" in src
+    assert 'kind: "return", projection: "return_channel"' in src
+    assert "returnChannel" in src
+    # 每站唯一：只创建/覆盖一个对象
+    assert "childEntry.returnChannel = multilevelReturnChannelFor(" in src
+
+
+def test_fx_projection_no_authority_diagnostic() -> None:
+    """fx-no-authority：无可见 VM contain 祖先 cluster ⇒ 不投影 + 明确诊断，不读 groups 兜底。"""
+    src = _src()
+    assert 'code: "PROJECTION_NO_AUTHORITATIVE_ANCESTOR"' in src
+    assert "if (!owners.clusters.length)" in src
+    # owner 只沿 contain parents 走；presentation group 只在 visual map 中映射绘制 id
+    owners = src[src.index("function multilevelProjectionOwners("):]
+    owners = owners[:owners.index("function multilevelProjectedEdgeId(")]
+    assert "const ps = parents.get(cur)" in owners
+    structural = src[src.index("function multilevelStructuralParents("):]
+    structural = structural[:structural.index("function multilevelVisualGroupClusterMap(")]
+    assert 'String(edge?.type || "") !== "contain"' in structural
+    assert "presentation?.groups" not in owners
+
+
+def test_fx_projection_groups_invariance() -> None:
+    """fx-groups-invariance：presentation member_ids 只做“VM cluster→绘制 id”视觉映射，不是祖先权威。"""
+    src = _src()
+    visual = src[src.index("function multilevelVisualGroupClusterMap("):]
+    visual = visual[:visual.index("function multilevelProjectionOwners(")]
+    assert "presentation?.groups" in visual
+    assert "member_ids" in visual
+    owners = src[src.index("function multilevelProjectionOwners("):]
+    owners = owners[:owners.index("function multilevelProjectedEdgeId(")]
+    assert "presentation" not in owners
+    assert "member_ids" not in owners
+    # 投影不写 VM/_edgeList：只在 apply 时合并 renderer presentation links
+    assert "g.stationProjection = stationProjection;" in src
+    assert "renderPresentation" in src
+
+
+def test_fx_projection_no_id_demo_special() -> None:
+    """ABCDE 投影路径无 id/demo 特例；只由 type/contain/当前站字段驱动。"""
+    src = _src()
+    proj = src[src.index("function multilevelBuildStationProjection("):]
+    proj = proj[:proj.index("function multilevelReturnChannelFor(")]
+    for bad in ('kp-aur', 'grp:aur', 'group:demo', 'L_ASSOC', "=== \"kp-", "=== \"group:"):
+        assert bad not in proj, bad
+    assert "edge?.type" in proj and "contain" in proj
