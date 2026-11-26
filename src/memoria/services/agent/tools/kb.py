@@ -546,11 +546,11 @@ def _plugin_extension_tools(kb_path: str) -> tuple[Tool, ...]:
 def build_kb_tools(
     kb_path: str, *, top_k: int = DEFAULT_TOP_K, session_id: str | None = None, service: Any = None
 ) -> tuple[Tool, ...]:
-    """绑定到某个知识库的工具集（只读工具 + **一把会落盘的写工具**）。
+    """绑定到某个知识库的工具集（只读工具 + **一把 plan-only 写意图工具**）。
 
-    `session_id` / `service`（2026-09-21 追加，可选）：`propose_write` **直接落盘**时用它们 ——
-    会话 id 决定审计归属（缺省 `agent-auto`）；`service` 是应用侧已装载的 `DocumentService`，
-    复用它 ⇒ 写后能清它的解析缓存（否则面板重开文件读到的还是旧解析）。
+    `session_id` / `service`（2026-09-21 追加，可选；2026-11-26 WP2 语义更新）：
+    `propose_write` 只生成 proposal，不再直接写知识库；`session_id` 记入 proposal，
+    `service` 仅为调用方兼容保留（plan-only 路径不使用它写 KB）。
     """
     root = os.path.abspath(kb_path)
 
@@ -3279,12 +3279,15 @@ INVALID_PLAN_CODE = "INVALID_PLAN"
 #: 写入失败（原语拒绝 / 备份失败 / 与盘上版本冲突）：整批已回滚、库未变
 WRITE_FAILED_CODE = "WRITE_FAILED"
 
-#: agent **直接写入**时，若调用方没给会话 id（离线调用 / 测试），写入审计落这个会话
+#: proposal store 失败（过程数据写不下/校验失败）；知识库事实源未被写入
+PROPOSAL_STORE_FAILED_CODE = "PROPOSAL_STORE_FAILED"
+
+#: agent 生成提议时，若调用方没给会话 id（离线调用 / 测试），proposal 的 session_id 落这个值
 AUTO_SESSION_ID = "agent-auto"
 
 #: 进程内信箱 `{库根绝对路径: [记录, …]}`（**不落盘**：进程重启即丢，不是事实源）。
-#: 2026-09-21 起语义变更：写入在**工具调用内直接落盘**，这里排的是发给前端的**回执**
-#: （`{plan, preview, result, session_id}`）—— 回执卡上不再有「应用」，只有「撤销这一批」。
+#: 2026-11-26 WP2 起语义变更：`propose_write` **只生成 proposal、不写知识库**；这里排的是
+#: 给前端/审计的**待确认提案回执**（proposal_id/path/sha/next_step），不是“已写入”回执。
 _PROPOSALS: dict[str, list[dict[str, Any]]] = {}
 
 
@@ -3326,16 +3329,18 @@ def _propose_write(
     service: Any = None,
     gate_token: str | None = None,
 ) -> ToolOutput:
-    """校验 + dry-run 之后**直接落盘**（写前自动备份、失败零写入），并把回执排给前端。
+    """校验 + dry-run 后只生成 proposal（**plan-only**），不调用任何写原语。
 
-    2026-09-21 人拍板"全线放开写机制"：不再走"提议 → 人点确认 → 应用"这条两步路，**工具调用内即写入**
-    （审批默认策略同步改为放行，见 `approvals.DefaultApprovalPolicy`）。安全兜底换成**备份 + 撤销**：
-    写前 pre-image 快照（失败即**不写**）、整批 all-or-nothing、会话里留 `capability/apply` 审计、
-    回执卡上可「撤销这一批」。要更严的档位（逐条确认）以后按设计 §4 Q7 的审批档注入策略。
+    与 2026-09-21“直接写入”口径的区别（2026-11-26 WP2）：
+    - `validate_plan` / `preview_plan` 仍先跑，失败输入照样拒绝；
+    - 通过后生成不可变 proposal（含 canonical diff / evidence / risk / rollback / postconditions）；
+    - 只写 `<kb>/.memoria/agent/proposals/graph/**` 过程数据，**不写 md/sidecar/manifest/graph.json/cache**；
+    - 返回 `proposal_id`/path/sha/`next_step=human_confirm_required`，由人确认后 writer 才能 apply；
+    - 同内容重复提交是幂等的（同 proposal_id，不产生第二条 proposal）。
     """
     import time
 
-    from memoria.services.agent.apply import apply_plan, recover_after_write
+    from memoria.services.agent import proposals as proposal_store
     from memoria.services.agent.plan import PLAN_VERSION, preview_plan, validate_plan
 
     intent = str(arguments.get("intent") or "").strip()
@@ -3350,8 +3355,6 @@ def _propose_write(
         "v": PLAN_VERSION,
         "txid": _next_txid(kb_path, str(session_id or "").strip() or AUTO_SESSION_ID, time.gmtime()),
         "intent": intent,
-        # W1（R-S2-6）：标记本批来自 **agent 入口**（`propose_write`）。`apply_plan` 见到它就必须
-        # 校验一次性清关令牌 —— 这是"入口级闸"在应用层的可检测影子，不是权限证书。
         "origin": "agent",
         "ops": ops,
     }
@@ -3382,95 +3385,66 @@ def _propose_write(
             code=INVALID_PLAN_CODE,
         )
     sid = str(session_id or "").strip() or AUTO_SESSION_ID
-    # 写入**不**在 `kb_read_only()` 里：那层上下文专门屏蔽库内落盘（缓存 / manifest），而写入正要落盘。
-    result = apply_plan(
-        kb_path,
-        plan,
-        session_id=sid,
-        txid=plan["txid"],
-        base_versions=preview.get("base_versions"),
-        auto=True,
-        service=service,
-        origin="agent",
-        gate_token=gate_token,
-    )
-    _PROPOSALS.setdefault(os.path.abspath(kb_path), []).append(
-        {"plan": plan, "preview": preview, "result": result, "session_id": sid}
-    )
-    files = _refresh_observations(kb_path, session_id, preview)  # 写成功后**刷新**观察版本（上游 `fs/observed` 同口径）
-    remaining = _remaining_issues(kb_path, files)  # 写成功后重跑校验 ⇒ 如实回报"库里还剩的既有问题"（见文件尾注释）
-    total = sum(len(row.get("ops") or []) for row in files)
-    lines = [
-        f"- {row.get('file')}：{len(row.get('ops') or [])} 项操作，改 {len(row.get('lines_changed') or [])} 行"
-        for row in files
-    ]
-    if result.get("status") != "ok":
+    try:
+        proposal = proposal_store.build_proposal(
+            kb_path, plan, preview, session_id=sid, created_at=None
+        )
+        saved = proposal_store.save_proposal(kb_path, proposal, session_id=sid)
+    except proposal_store.ProposalStoreError as exc:
         return ToolOutput(
             text=error_text(
-                f"写入**失败**（{result.get('code') or 'error'}）：{result.get('message') or ''}\n"
-                "本批**整批回滚**，知识库内容没有变化。\n"
-                + "\n".join(lines)
-                + "\n按情况处理：① `stale_write`（文件在你读取之后被人改过）⇒ 先 `read_document` 重新读，"
-                "拿到**当前**行号与逐字原文后重提整批；② `backup_failed` / `path_rejected` ⇒ 稍后重试或换路径；"
-                "③ 其余情况原样告诉用户，**不要**反复重试同一批。",
-                WRITE_FAILED_CODE,
+                f"proposal 生成/持久化失败，**知识库没有被写入**：{exc}",
+                PROPOSAL_STORE_FAILED_CODE,
             ),
             error=True,
-            code=WRITE_FAILED_CODE,
+            code=PROPOSAL_STORE_FAILED_CODE,
         )
-    if service is not None:
-        # 让应用侧那份解析缓存失效（否则面板重开文件读到的还是旧内容）。收尾动作失败不影响"已写入"这个事实。
-        try:
-            recover_after_write(kb_path, [str(row.get("file") or "") for row in files], service=service)
-        except Exception:  # noqa: BLE001
-            logger.warning("[agent-write] 写后一致性恢复失败（不影响已落盘的内容）", exc_info=True)
-    # S5（task-124）：结构化**写回执**只给 trace/审计（`ToolOutput.meta` 不进模型上下文）。
-    # `±lines` 口径：预览 diff 里 `before=None` = 新增行、`after=None` = 删除行（与 `preview_plan` 同源）。
-    write_files = [str(row.get("file") or "") for row in files]
-    lines_added = lines_removed = 0
-    for row in files:
-        for op_row in row.get("ops") or []:
-            for item in op_row.get("diff") or []:
-                if not isinstance(item, Mapping):
-                    continue
-                if item.get("before") is None and item.get("after") is not None:
-                    lines_added += 1
-                elif item.get("before") is not None and item.get("after") is None:
-                    lines_removed += 1
-    backup_info = result.get("backup") if isinstance(result, Mapping) else None
-    trace_meta = {
-        "plan_txid": str(result.get("txid") or plan["txid"]),
-        "write": {
-            "files": write_files,
-            "lines_added": lines_added,
-            "lines_removed": lines_removed,
-            "backup_txid": (backup_info or {}).get("txid") if isinstance(backup_info, Mapping) else None,
-            "undo_available": bool(isinstance(backup_info, Mapping) and backup_info.get("files")),
-        },
-    }
+    _PROPOSALS.setdefault(os.path.abspath(kb_path), []).append(
+        {
+            "proposal_id": saved["proposal_id"],
+            "proposal_path": saved["path"],
+            "proposal_sha256": saved["proposal_sha256"],
+            "status": "PROPOSED",
+            "next_step": proposal_store.NEXT_STEP_HUMAN_CONFIRM,
+            "created": bool(saved.get("created")),
+            "plan": plan,
+            "preview": preview,
+            "diff": proposal.get("diff"),
+            "session_id": sid,
+        }
+    )
+    files = [row.get("file") for row in (preview.get("files") or []) if isinstance(row, Mapping)]
     return ToolOutput(
         text=(
-            f"**已写入** {total} 项操作，影响 {len(files)} 个文件（txid {result.get('txid') or plan['txid']}）：\n"
-            + "\n".join(lines)
-            + "\n写入前已自动备份；用户可在对话栏的**回执卡**上「撤销这一批」。"
-            "**不要**重复提同一批改动；要接着改就按**写后**的内容重新 `read_document` 再提。"
-            "\n**一批里按顺序把有先后的动作写全**：同一批的 op **按你给的顺序执行**，后面的 op 看到的是"
-            "前面 op 生效**之后**的正文。所以「先 replace_lines 写正文 → 再按**新**行号 upsert_kp 建点 → "
-            "再 attach_links 挂跳转」、「先 create_file 新建 → 再给新文件建点挂链」都放**同一个 ops[]**"
-            "（`rename_file` / `delete_file` 例外：它们必须是最后一条）。"
-            + remaining_issues_text(remaining)
+            "**已生成待确认提案（未写入知识库）**。\n"
+            f"- proposal_id：`{saved['proposal_id']}`\n"
+            f"- proposal.json：`{saved['path']}`\n"
+            f"- proposal_sha256：`{saved['proposal_sha256']}`\n"
+            f"- expected_edition：`{proposal.get('expected_edition')}`\n"
+            f"- 影响文件：{', '.join(str(item) for item in files if item) or '（无）'}\n"
+            f"- 下一步：`{proposal_store.NEXT_STEP_HUMAN_CONFIRM}`（必须由人查看 diff/risk/rollback 后确认；"
+            "agent 没有 apply 权限）"
         ),
-        meta=trace_meta,
+        meta={
+            "proposal_id": saved["proposal_id"],
+            "proposal_path": saved["path"],
+            "proposal_sha256": saved["proposal_sha256"],
+            "canonical_diff_sha256": proposal.get("canonical_diff_sha256"),
+            "expected_edition": proposal.get("expected_edition"),
+            "next_step": proposal_store.NEXT_STEP_HUMAN_CONFIRM,
+            "created": bool(saved.get("created")),
+            "kb_write": False,
+        },
     )
 
 
 def _write_proposal_tools(
     kb_path: str, session_id: str | None = None, service: Any = None
 ) -> tuple[Tool, ...]:
-    """写工具（**调用内直接落盘**）；`build_kb_tools()` 末尾拼接。
+    """写意图工具（**plan-only**）：只生成 proposal，不写知识库事实源。
 
-    声明 `read_only=False`（它确实改知识库）；默认审批策略已**全线放行**（`approvals.py`），
-    更严的档位（逐条确认 / 确定性拒绝）由调用方注入 `AskPolicy` / `NeverPolicy`。
+    仍声明 `read_only=False`：它会在 `.memoria/agent/proposals/graph/**` 写过程数据，
+    并且审批档应把它当作“写意图”处理；但真正的 KB apply 只能由人确认后的产品 writer 执行。
     """
     # 2026-09-22（§6.25）：**能力面随库走** —— 描述末尾附上"本库已启用的能力动作"（`plugins.py` 末尾
     # 的「契约接线」），让模型自己就知道哪些动作类在本库没启用，而不是撞 `capability_disabled` 才回头。
@@ -3480,29 +3454,19 @@ def _write_proposal_tools(
         blocked = _observation_block(kb_path, session_id, arguments)
         if blocked is not None:
             return blocked
-        # W1（R-S2-6）：过闸即签发**一次性清关令牌** —— `apply_plan` 只对携带有效令牌的
-        # `origin=agent` 写入放行，从而让"跳过 propose_write 直接调 apply_plan"在任何写盘之前失败。
-        from memoria.services.agent import observation as _obs
-
-        token = _obs.issue_clearance(kb_path, session_id, arguments.get("ops") or [])
-        if token is None:  # 理论上不可达（上面刚过闸）；防御性：按未读即写拒
-            return ToolOutput(
-                text=error_text(f"{PROPOSE_TOOL_NAME}: 读后写闸未放行，本批不写", _obs.CODE_NOT_OBSERVED),
-                error=True,
-                code=_obs.CODE_NOT_OBSERVED,
-            )
+        # WP2：plan-only 不再需要 apply 清关令牌；读后写闸（W1）仍保留。
         return _propose_write(
-            kb_path, arguments, session_id=session_id, service=service, gate_token=token
+            kb_path, arguments, session_id=session_id, service=service
         )
 
     return (
         Tool(
             name=PROPOSE_TOOL_NAME,
             description=(
-                "**直接写入**知识库（一次调用即落盘）：校验 + 试算通过后立刻写，**不需要**用户再点确认。"
-                "写入前自动做 pre-image 备份，失败则整批回滚、库内容不变；写完后用户可在对话栏的**回执卡**上"
-                "「撤销这一批」。用户要求修改/写入知识库时用它，一次提一批"
-                "（同一意图的多处改动放进同一个 ops 数组）。"
+                "**生成待确认的写入提案（plan-only，不落盘知识库）**：校验 + dry-run 通过后只创建 proposal.json，"
+                "**不写** md/sidecar/manifest/graph.json/cache；返回 proposal_id/path/sha 与 "
+                "`next_step=human_confirm_required`。用户要求修改/写入知识库时用它，一次提一批"
+                "（同一意图的多处改动放进同一个 ops 数组）；**agent 没有 apply/approve 权限**。"
                 "`ops[]` 支持的 op 与字段（**每一项都必须有 `op`（动词）与 `op_id`** —— 缺 `op` 会被拒，"
                 "回的是 `unknown_op`）："
                 "① `upsert_kp`（建/改知识点）—— `file`、`kp_id`、`name`（可选 `description`/`tags`）、"

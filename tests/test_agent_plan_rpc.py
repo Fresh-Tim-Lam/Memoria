@@ -479,27 +479,27 @@ def test_propose_tool_is_a_write_tool_and_default_policy_allows_it(kb: Path) -> 
 
 
 def test_propose_tool_writes_immediately_and_queues_a_receipt(kb: Path) -> None:
-    """提议成功 ⇒ **当场落盘**（侧车写了、备份批次与审计都在），并排一条**回执**进信箱供前端展示。"""
-    before = _facts(kb, with_audit=True)
+    """WP2 plan-only：propose 只生成 proposal（proposal_id/path/sha + human_confirm_required），
+    **不写事实库**（正文/sidecar/manifest/pending 零字节变化），并在进程内排一条 proposal 回执。"""
+    before = _tracked(kb)
     result = _invoke_propose(kb, _propose_args())
     assert result.is_error is False, result.content
-    assert result.content.startswith("**已写入**")
+    assert "proposal_id" in result.content
+    assert "human_confirm_required" in result.content
+    assert "已写入" not in result.content
 
-    after = _facts(kb, with_audit=True)
-    sidecar = ".memoria/sidecars/notes/a.memoria.yaml"
-    assert sidecar not in before and sidecar in after  # 知识点（侧车）真的写进去了
-    assert after != before
+    after = _tracked(kb)
+    assert after == before, "plan-only propose 不得落事实库（正文/sidecar/manifest/pending）"
 
     records = take_proposals(str(kb))
     assert len(records) == 1
     rec = records[0]
-    plan = rec["plan"]
-    assert plan["v"] == 1 and plan["intent"] == "给「注意力机制」建档"
-    assert re.match(r"^\d{8}T\d{6}Z-\d+$", plan["txid"])
-    assert plan["ops"][0]["op_id"] == "o1"  # 模型没写 op_id 时由程序补齐
-    assert rec["result"]["status"] == "ok" and rec["result"]["auto"] is True
-    assert rec["session_id"] == "agent-auto"  # 调用方没给会话 id ⇒ 审计落 auto 会话
-    assert rec["preview"]["previewed"] is True
+    assert rec["status"] == "PROPOSED"
+    assert rec["next_step"] == "human_confirm_required"
+    assert rec["proposal_id"]
+    assert "result" not in rec, "plan-only 不应有 apply 结果回执"
+    assert rec["plan"]["v"] == 1 and rec["plan"]["intent"] == "给「注意力机制」建档"
+    assert rec["plan"]["ops"][0]["op_id"] == "o1"  # 模型没写 op_id 时由程序补齐
     assert take_proposals(str(kb)) == []  # 取走即清空
 
 
@@ -545,20 +545,32 @@ def test_propose_tool_rejects_bad_plan_with_guidance(kb: Path) -> None:
 
 
 def test_propose_tool_text_reports_the_write(kb: Path) -> None:
-    """回文必须**如实报结果**：写明「已写入 … txid …」与撤销入口，并提醒别重复提同一批。"""
+    """回文必须**如实报 plan-only 结果**：proposal_id / proposal_sha256 / human_confirm_required，
+    并明确「未写入知识库」；不得再报告已写入/txid 落盘。"""
     result = _invoke_propose(kb, _propose_args())
-    assert "已写入" in result.content and "txid" in result.content
-    assert "撤销" in result.content
-    assert "重复" in result.content
+    assert "proposal_id" in result.content
+    assert "human_confirm_required" in result.content
+    assert "未写入知识库" in result.content
+    assert "已写入" not in result.content
+    assert "txid" not in result.content
 
 
 def test_plan_pending_rpc_drains_once(kb: Path, api: UIAPI) -> None:
-    """RPC 取走即清空（第二次为空表）；没有记录时也回 `ok`（不是错误）。"""
+    """pending RPC 只返回**待人工确认的 proposal**，不是已写入/可 apply 的回执。
+
+    没有 approval/plan 的 proposal 不得被误判为“可 drain 的写入”：记录 status=PROPOSED、
+    next_step=human_confirm_required、无 result/apply 字段；取走即清空（第二次为空表）。
+    """
     assert api.agent_plan_pending() == {"status": "ok", "records": [], "plans": []}
     _invoke_propose(kb, _propose_args())
     first = api.agent_plan_pending()
     assert first["status"] == "ok" and len(first["records"]) == 1
-    assert first["records"][0]["result"]["status"] == "ok"
+    rec = first["records"][0]
+    assert rec["status"] == "PROPOSED"
+    assert rec["next_step"] == "human_confirm_required"
+    assert rec["proposal_id"]
+    assert "result" not in rec and "applied" not in rec
+    assert rec.get("kb_write") is not True
     assert first["plans"][0]["intent"] == "给「注意力机制」建档"
     assert api.agent_plan_pending()["records"] == []
 

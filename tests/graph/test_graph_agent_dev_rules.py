@@ -319,13 +319,15 @@ def test_current_repo_baseline_is_honest():
     assert statuses["RULE-RETURN"] == STATUS_PASS
     assert statuses["RULE-SEMANTIC"] == STATUS_PASS
 
-    # Write path: kb.py still calls apply_plan inside _propose_write (validate+dry-run then write),
-    # so RULE-DATA-WRITE MUST be FAIL until it becomes plan-only. Unimplemented contract items are
-    # PENDING_BACKEND and must not surface as PASS.
-    assert statuses["RULE-DATA-WRITE"] == STATUS_FAIL
+    # Write path: WP2 plan-only has landed — direct write finding must be 0. Unimplemented
+    # contract items (approval token / byte-exact undo) stay PENDING_BACKEND, never PASS.
     write_fails = [f for f in findings if f["rule_id"] == "RULE-DATA-WRITE" and f["status"] == STATUS_FAIL]
-    assert any("apply_plan" in f["evidence"] or "直接落盘" in f["evidence"] for f in write_fails)
-    assert "RULE-DATA-WRITE" in report["summary"]["pending_backend"]
+    assert not [f for f in write_fails if "apply_plan" in f["evidence"] or "直接落盘" in f["evidence"]], \
+        "plan-only propose_write must not carry a direct-write FAIL finding"
+    assert statuses["RULE-DATA-WRITE"] in {STATUS_PASS, STATUS_SKIP}
+    if statuses["RULE-DATA-WRITE"] == STATUS_SKIP:
+        assert "RULE-DATA-WRITE" in report["summary"]["pending_backend"]
+        assert any(f["status"] == STATUS_SKIP for f in findings if f["rule_id"] == "RULE-DATA-WRITE")
     # Ancestor/root station identity reuse is not implemented in the frontend: PENDING_FRONTEND,
     # never a PASS (unless a reuse function is added without id/degree/presentation guessing).
     assert "RULE-SCOPE" in report["summary"]["pending_frontend"] or statuses["RULE-SCOPE"] == STATUS_FAIL
