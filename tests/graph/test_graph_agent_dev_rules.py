@@ -16,14 +16,26 @@ import subprocess
 import sys
 from pathlib import Path
 
+from memoria.graph.multilevel.admission import AdmissionResult, make_frame_spec
+from memoria.graph.multilevel.errors import ERROR_SPECS
+from memoria.graph.multilevel.schema import validate as validate_edge_schema
+from memoria.graph.multilevel.view_model import (
+    MEMBERSHIP_STATUSES,
+    SUBGRAPH_REF_SOURCE_KINDS,
+    ViewModelBuilder,
+    validate_vm,
+)
+
 REPO = Path(__file__).resolve().parents[2]
 CHECKER_PATH = REPO / "scripts/verify/check_graph_agent_rules.py"
 FIXTURES_RUNNER = REPO / "artifacts/agent/graph-parity-tests/run-dev-rules-fixtures.py"
+BACKEND_FIXTURES = REPO / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/backend"
 MATRIX_PATH = REPO / "artifacts/agent/graph-parity-tests/test-case-matrix.json"
 STATUS_PASS = "PASS"
 STATUS_FAIL = "FAIL"
 STATUS_PARTIAL = "PARTIAL"
 STATUS_SKIP = "SKIP(PENDING_BACKEND)"
+STATUS_PENDING_FRONTEND = "SKIP(PENDING_FRONTEND)"
 REQUIRED_FIELDS = {"rule_id", "severity", "status", "file", "line", "evidence", "recommendation"}
 
 
@@ -182,6 +194,66 @@ def graph_write(kb_path, payload):
     assert any("open(" in f["evidence"] or "write" in f["evidence"] for f in failures)
 
 
+def _vm_with_authority(nodes):
+    frame = make_frame_spec(
+        level="L1", view_family="fam-a", dimension_id="A", focus="a",
+        hop=1, new_hop=False, mode="default", max_nodes=20, max_edges=20,
+    )
+    admission = AdmissionResult(frame_spec=frame, nodes=tuple(nodes), edges=())
+    return ViewModelBuilder().build(admission, level_label="L1")
+
+
+def _build_vm_or_error(nodes):
+    try:
+        return _vm_with_authority(nodes), None
+    except Exception as exc:  # GraphError from the VM builder is a valid rejection
+        return None, exc
+
+
+def test_backend_authority_fixtures():
+    """Backend contract fixtures from b0f2e500: label semantic / membership_status / subgraph_ref."""
+    edge_valid = json.loads((BACKEND_FIXTURES / "EDGE-LABEL-SEMANTIC-VALID.json").read_text(encoding="utf-8"))
+    assert validate_edge_schema(edge_valid["payload"], "edge").ok is edge_valid["expect"]["ok"]
+
+    edge_missing = json.loads((BACKEND_FIXTURES / "EDGE-LABEL-SEMANTIC-MISSING-EVIDENCE.json").read_text(encoding="utf-8"))
+    missing_result = validate_edge_schema(edge_missing["payload"], "edge")
+    assert missing_result.ok is edge_missing["expect"]["ok"]
+    assert edge_missing["expect"]["code"] in missing_result.codes
+
+    edge_type_semantic = json.loads((BACKEND_FIXTURES / "EDGE-TYPE-SEMANTIC.json").read_text(encoding="utf-8"))
+    assert validate_edge_schema(edge_type_semantic["payload"], "edge").ok is edge_type_semantic["expect"]["ok"]
+
+    membership = json.loads((BACKEND_FIXTURES / "MEMBERSHIP-STATUS-FOUR-VALUES.json").read_text(encoding="utf-8"))
+    assert set(MEMBERSHIP_STATUSES) == set(membership["values"])
+    for value in membership["values"]:
+        vm, error = _build_vm_or_error([{
+            "id": "a", "kind": "kp", "role": "member", "presence": "shown",
+            "membership_status": value, "subgraph_ref": None,
+        }])
+        assert error is None, f"membership_status={value} should be valid VM: {error}"
+        assert validate_vm(vm) == []
+    bad_vm, bad_error = _build_vm_or_error([{
+        "id": "a", "kind": "kp", "role": "member", "presence": "shown",
+        "membership_status": membership["invalid_value"], "subgraph_ref": None,
+    }])
+    assert bad_error is not None or validate_vm(bad_vm), "invalid membership_status must be rejected"
+
+    subgraph = json.loads((BACKEND_FIXTURES / "SUBGRAPH-REF-THREE-STATES.json").read_text(encoding="utf-8"))
+    assert set(SUBGRAPH_REF_SOURCE_KINDS) == {"extend", "contain", "membership"}
+    for state in subgraph["states"]:
+        vm, error = _build_vm_or_error([{
+            "id": "a", "kind": "kp", "role": "member", "presence": "shown",
+            "subgraph_ref": state["subgraph_ref"],
+        }])
+        if state["expect_valid"]:
+            assert error is None, f"subgraph_ref state {state['state']} should be valid: {error}"
+            assert validate_vm(vm) == [], f"subgraph_ref state {state['state']}: {validate_vm(vm)}"
+        else:
+            problems = validate_vm(vm) if vm else []
+            assert error is not None or problems, f"subgraph_ref state {state['state']} must be rejected"
+    assert subgraph["stale_error_code"] in ERROR_SPECS
+
+
 # ------------------------------------------------------------------ fixture runner
 def test_all_rule_test_fixtures_pass():
     proc = subprocess.run(
@@ -201,12 +273,15 @@ def test_finding_schema_and_pending_columns(tmp_path):
     assert report["schema"] == "graph-agent-dev-rules-gate/v1"
     for finding in report["findings"]:
         assert REQUIRED_FIELDS <= set(finding), f"missing fields in {finding}"
-        assert finding["status"] in {STATUS_PASS, STATUS_FAIL, STATUS_PARTIAL, STATUS_SKIP}
+        assert finding["status"] in {STATUS_PASS, STATUS_FAIL, STATUS_PARTIAL, STATUS_SKIP, STATUS_PENDING_FRONTEND}
     summary = report["summary"]
     assert "pending_backend" in summary and isinstance(summary["pending_backend"], list)
+    assert "pending_frontend" in summary and isinstance(summary["pending_frontend"], list)
     assert "static_pass" in summary
     # SKIP/PENDING is a separate column, never folded into PASS.
     assert summary[STATUS_SKIP] == len([f for f in report["findings"] if f["status"] == STATUS_SKIP])
+    assert summary[STATUS_PENDING_FRONTEND] == len(
+        [f for f in report["findings"] if f["status"] == STATUS_PENDING_FRONTEND])
     assert summary["PASS"] == len([f for f in report["findings"] if f["status"] == STATUS_PASS])
 
 
@@ -216,12 +291,13 @@ def test_clean_fixture_passes_and_never_widens_pending(tmp_path):
     assert id_report["rule_status"]["RULE-NO-ID-SPECIAL"] == STATUS_PASS
     assert not _findings(id_report, {STATUS_FAIL})
 
-    # A check that needs a missing backend field must stay SKIP and never become PASS.
+    # Backend fields now exist (machine-checked PASS), but frontend consumption is not landed, so
+    # the behavior stays SKIP(PENDING_FRONTEND) - never counted as PASS.
     presentation = _run("RULE-PRESENTATION", js_dir=clean.parent)
-    assert presentation["rule_status"]["RULE-PRESENTATION"] == STATUS_PASS  # static side clean
-    assert any(f["status"] == STATUS_SKIP for f in presentation["findings"])
-    assert "PENDING_BACKEND" not in presentation["rule_status"]["RULE-PRESENTATION"]
-    assert "RULE-PRESENTATION" in presentation["summary"]["pending_backend"]
+    assert presentation["rule_status"]["RULE-PRESENTATION"] == STATUS_PASS
+    assert any(f["status"] == STATUS_PENDING_FRONTEND for f in presentation["findings"])
+    assert "RULE-PRESENTATION" in presentation["summary"]["pending_frontend"]
+    assert "RULE-PRESENTATION" not in presentation["summary"]["pending_backend"]
 
 
 def test_current_repo_baseline_is_honest():
@@ -287,4 +363,5 @@ def test_cli_json_output(tmp_path):
     assert set(payload["rule_status"]) == set(checker.RULE_ORDER)
     assert payload["findings"], "current HEAD must yield findings (honest baseline)"
     assert "pending_backend" in payload["summary"]
+    assert "pending_frontend" in payload["summary"]
     assert payload["presentation_visual_reads"], "visual presentation reads must be recorded separately"

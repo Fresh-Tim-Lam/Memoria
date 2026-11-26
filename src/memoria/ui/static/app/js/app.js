@@ -2608,13 +2608,17 @@ async function call(fn, ...args) {
   }
 
   /**
-   * rev59：权威 membership 后端未交付。presentation.groups 只是视觉/布局输入，
-   * 不得生成 membership 语义；此处固定返回空数组，多归属/原生成员判定留给权威字段。
-   * （checker: PENDING_BACKEND 覆盖，不伪造。）
+   * rev62（S6-ADDENDUM-4）：station membership 只认当前站 VM 的权威 membership_status。
+   * - member -> 作为本站成员（返回单成员标记）；
+   * - non_member / unknown / unavailable / 缺失 -> 不进入 memberships；
+   * presentation.groups 不参与。
    */
   function multilevelStationMemberships(nodeId) {
-    void nodeId;
-    return [];
+    const id = String(nodeId || "");
+    const drill = state.graphMultilevel?.drill;
+    const current = drill && drill.stack.length ? drill.stack[drill.stack.length - 1] : null;
+    const node = (current?.vm?.nodes || []).find((n) => String(n?.id) === id) || null;
+    return String(node?.membership_status || "") === "member" ? ["member"] : [];
   }
 
   /** rev53：extend 方向唯一判据的边投影：只有 target 是 one-hop。 */
@@ -2629,7 +2633,27 @@ async function call(fn, ...args) {
   }
 
   /**
-   * rev53/rev58：目的地判定**单一函数**（nodeClick 与 enterMultilevelNode 共用）。
+   * rev62：后端权威字段投影（不扩 VM role/kind，不读 presentation）。
+   * tri-state subgraph_ref：
+   *   - 字段省略 = 未计算（可退回 in-scope extend 过渡权威）；
+   *   - null = 已计算且无权威入口（不得导航）；
+   *   - object{subgraph_id,source_kind} = 有权威入口（可导航）。
+   */
+  function multilevelNodeAuthority(node) {
+    const hasSubgraphField = !!node && Object.prototype.hasOwnProperty.call(node, "subgraph_ref");
+    const rawRef = hasSubgraphField ? node.subgraph_ref : undefined;
+    const ref = rawRef && typeof rawRef === "object" ? rawRef : null;
+    return {
+      membershipStatus: String(node?.membership_status || ""),
+      hasSubgraphField,
+      rawRef,
+      subgraphRef: ref,
+      hasAuthoritativeEntry: !!(ref && String(ref.subgraph_id || "").trim()),
+    };
+  }
+
+  /**
+   * rev53/rev58/rev62：目的地判定**单一函数**（nodeClick 与 enterMultilevelNode 共用）。
    * - 唯一可导航权威：当前站 in-scope 的 extend target 入边（incomingEdge）⇒ association_leaf / one_hop；
    * - presentation.subgraph_nodes 只作视觉/布局提示，**不是**导航权威；
    * - reference 边绝不产生导航（无 extend 入边只预览/选中，blocked:no_authoritative_entry）；
@@ -2640,31 +2664,55 @@ async function call(fn, ...args) {
     const id = String(node?.id || "");
     const dim = String(dimension || "");
     const owners = [...new Set((memberships || []).map(String).filter(Boolean))];
-    const base = { id, dimension: dim, memberships: owners };
+    const authority = multilevelNodeAuthority(node);
+    const base = {
+      id, dimension: dim, memberships: owners,
+      membershipStatus: authority.membershipStatus,
+      subgraphRef: authority.subgraphRef,
+    };
     if (!id) return { ...base, destination: "blocked", reason: "no_node" };
     if (owners.length > 1) return { ...base, destination: "blocked", reason: "multi_membership" };
-    // rev58：presentation.subgraph_nodes 只是视觉/布局提示，不是导航权威（不得造 leaf）。
-    // rev57：根 LL 原生成员——在本站（LL root）点击不导航；在更深站点击目的地是 LL
-    // （不是普通 association leaf），与 004→002/012→002 的 extend 入边无关。
+    // 根 LL 原生成员：在本站点击不导航（保留现有 LL 行为）。
+    if (node?.root_native && node?.is_root_station) {
+      return { ...base, destination: "blocked", reason: "native_member", role: "member" };
+    }
+    // 深层站点的 LL 原生成员（如 node-002）：结构事实优先，目的地复用 LL 祖先（不新增第二份 LL）。
     if (node?.root_native) {
-      if (node?.is_root_station) {
-        return { ...base, destination: "blocked", reason: "native_member", role: "member" };
-      }
       return {
         ...base,
         destination: "ll_subgraph",
         role: incomingEdge ? "one_hop" : "member",
+        authority: "root_native",
         targetDepth: 0,
       };
     }
+    // rev62：后端权威优先。
+    // - object{subgraph_id,source_kind} ⇒ 权威入口，可导航（深层 root-native 目的地仍是 LL）；
+    // - object 与非 extend 来源冲突（source_kind!=extend 却存在 in-scope extend 目标）⇒ blocked；
+    // - null（已计算无权威入口）⇒ 不按 subgraph_ref 导航；in-scope extend 目标仍可作过渡权威；
+    // - 省略（未计算）⇒ 同样允许 in-scope extend 过渡权威；
+    // - null/省略且无 extend 目标 ⇒ 只 preview/blocked。
+    if (authority.hasAuthoritativeEntry) {
+      const refKind = String(authority.subgraphRef?.source_kind || "");
+      if (incomingEdge && refKind && refKind !== "extend") {
+        return { ...base, destination: "blocked", reason: "authority_conflict", role: "member" };
+      }
+      return {
+        ...base,
+        destination: node?.root_native ? "ll_subgraph" : "association_leaf",
+        role: "one_hop",
+        authority: "subgraph_ref",
+        edge: incomingEdge || undefined,
+      };
+    }
+    if (authority.hasSubgraphField && authority.rawRef === null && !incomingEdge) {
+      return { ...base, destination: "blocked", reason: "subgraph_ref_none", role: "member" };
+    }
     if (incomingEdge) {
-      return { ...base, destination: "association_leaf", role: "one_hop", edge: incomingEdge };
+      return { ...base, destination: "association_leaf", role: "one_hop", authority: "extend_transition", edge: incomingEdge };
     }
-    // rev58：reference 边绝不产生导航；无 in-scope extend 入边且非 LL 原生成员时只预览/选中。
-    if (owners.length === 0) {
-      return { ...base, destination: "blocked", reason: "no_authoritative_entry", role: "member" };
-    }
-    return { ...base, destination: "blocked", reason: "native_member", role: "member" };
+    // reference 边绝不产生导航；无权威入口时只预览/选中。
+    return { ...base, destination: "blocked", reason: "no_authoritative_entry", role: "member" };
   }
 
   function enterMultilevelNode(nodeId) {
@@ -2684,7 +2732,9 @@ async function call(fn, ...args) {
       ...(rootPayload.vm?.nodes || []),
     ];
     const byId = new Map();
-    for (const n of allNodeRecords) if (n && n.id != null) byId.set(String(n.id), n);
+    // rev62：当前站 VM 的权威字段优先；根 payload 只补缺，不覆盖当前站 membership_status/subgraph_ref。
+    for (const n of rootPayload.vm?.nodes || []) if (n && n.id != null) byId.set(String(n.id), n);
+    for (const n of current.vm?.nodes || []) if (n && n.id != null) byId.set(String(n.id), n);
     if (!byId.has(targetId)) return false;
     // reference 连通分量 > 1 且该节点没有自己的 extend 子节点：
     // 进入 reference 子图（如 node-002 的 LL）。有 extend 子节点的关联节点仍走 association leaf。

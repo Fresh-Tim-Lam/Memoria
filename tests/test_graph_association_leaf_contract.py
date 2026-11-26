@@ -181,7 +181,7 @@ def test_canonical_names_and_station_scoped_destination() -> None:
     assert "function multilevelRootNativeMember(nodeId)" in src
     assert "root_native: multilevelRootNativeMember(targetId)" in src
     assert "root_native: multilevelRootNativeMember(node_id)" in src
-    assert "destination: \"ll_subgraph\"" in src
+    assert '"ll_subgraph"' in src
     assert "function enterMultilevelRootLL(nodeId)" in src
     # LL root 原生成员点击 blocked（可保留预览），不是 association leaf
     assert 'reason: "native_member"' in src
@@ -238,7 +238,8 @@ def test_structural_root_identity_and_authoritative_memberships() -> None:
     memb = src[src.index("function multilevelStationMemberships("):]
     memb = memb[:memb.index("function multilevelIncomingExtendEdge(")]
     assert "presentation" not in memb
-    assert "return [];" in memb
+    assert "membership_status" in memb
+    assert '=== "member" ? ["member"] : []' in memb
     assert "multilevelStationMemberships(targetId)" in src
     assert "multilevelStationMemberships(node_id)" in src
 
@@ -306,3 +307,41 @@ def test_enter_group_uses_vm_authority_not_presentation_member_ids() -> None:
     visual = src[src.index("function multilevelVisualChildGroupsForStation("):]
     visual = visual[:visual.index("function multilevelCollapsedMemberGroupMap(")]
     assert "member_ids" in visual  # 仅视觉子组投影
+
+def test_backend_authority_fields_priority_and_conflict() -> None:
+    """rev62（b0f2e500）：消费后端权威 membership_status + tri-state subgraph_ref。
+
+    - membership_status=member 才进 station memberships；non_member/unknown/unavailable 不进；
+    - subgraph_ref omitted（未计算）可退回 in-scope extend 过渡权威；
+    - subgraph_ref=null（已算无入口）不按 subgraph_ref 导航；无 extend 目标 ⇒ subgraph_ref_none blocked；
+      in-scope extend 目标仍可作过渡权威（保留 011 行为）；
+    - subgraph_ref=object 与非 extend 来源冲突（source_kind!=extend 却有 extend 目标）⇒ authority_conflict；
+    - subgraph_ref=object{subgraph_id,source_kind} ⇒ 权威入口可导航，优先于 presentation/空数组；
+    - 当前站 VM 的权威字段优先于根 payload（byId 根先写、当前站后写）。
+    """
+    src = _src()
+    assert "function multilevelNodeAuthority(node)" in src
+    auth = src[src.index("function multilevelNodeAuthority(node)"):]
+    auth = auth[:auth.index("function multilevelResolveDestination(")]
+    assert 'Object.prototype.hasOwnProperty.call(node, "subgraph_ref")' in auth
+    assert "hasAuthoritativeEntry" in auth
+    assert '"member"' in src[src.index("function multilevelStationMemberships("):][:600]
+    resolver = src[src.index("function multilevelResolveDestination("):]
+    resolver = resolver[:resolver.index("function enterMultilevelNode(")]
+    # 权威优先于 extend/presentation；null/object 分支齐全
+    assert "authority.hasSubgraphField && authority.rawRef === null && !incomingEdge" in resolver
+    assert 'reason: "subgraph_ref_none"' in resolver
+    assert 'reason: "authority_conflict"' in resolver
+    assert 'refKind !== "extend"' in resolver
+    assert "authority.hasAuthoritativeEntry" in resolver
+    assert 'authority: "subgraph_ref"' in resolver
+    assert 'authority: "extend_transition"' in resolver
+    assert "presentation" not in resolver
+    # 当前站权威字段优先于根 payload
+    root_idx = src.index("for (const n of rootPayload.vm?.nodes || [])")
+    cur_idx = src.index("for (const n of current.vm?.nodes || [])", root_idx)
+    assert root_idx < cur_idx
+    # 不扩 VM role/kind；不把 display_role 塞进 VM（仅供 role 推导的注释/表，不得写回节点/VM）
+    assert "node.display_role" not in src
+    assert "display_role" not in resolver
+    assert "membership_status" in src and "subgraph_ref" in src

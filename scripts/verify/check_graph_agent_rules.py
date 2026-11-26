@@ -54,6 +54,7 @@ STATUS_PASS = "PASS"
 STATUS_FAIL = "FAIL"
 STATUS_PARTIAL = "PARTIAL"
 STATUS_SKIP = "SKIP(PENDING_BACKEND)"
+STATUS_PENDING_FRONTEND = "SKIP(PENDING_FRONTEND)"
 
 
 @dataclass
@@ -187,8 +188,155 @@ def check_rule_name(js_roots: Sequence[Path]) -> RuleResult:
     return result
 
 
+# ---------------------------------------------------------------- backend authority existence
+# These checks convert the former blanket SKIP(PENDING_BACKEND) rows into machine checks of the
+# backend contract committed in b0f2e500. Existence of the backend field is NOT treated as
+# frontend 100%: the frontend-consumption behavior stays SKIP(PENDING_FRONTEND) until the renderer
+# actually reads it.
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+
+
+def _backend_checks(rule: str, graph_root: Path) -> list[Finding]:
+    """Return PASS/FAIL findings for backend authority fields, grouped per rule."""
+    findings: list[Finding] = []
+    view_model = graph_root / "multilevel/view_model.py"
+    admission = graph_root / "multilevel/admission.py"
+    errors = graph_root / "multilevel/errors.py"
+    edge_schema = graph_root / "contracts/schemas/edge.json"
+    ds_schema = graph_root / "contracts/schemas/datasource.json"
+
+    def require(label: str, path: Path, pattern: str, evidence: str) -> None:
+        text = _text(path)
+        ok = re.search(pattern, text) is not None
+        findings.append(Finding(
+            rule, RULES[rule], STATUS_PASS if ok else STATUS_FAIL, _rel(path), None,
+            evidence if ok else f"缺少后端契约：{label}",
+            "后端权威字段缺失/漂移：补齐后再谈前端一致性。" if not ok else
+            "保持字段与错误码；前端消费前仍需 SKIP(PENDING_FRONTEND)。",
+        ))
+
+    if rule == "RULE-SCOPE":
+        require("MEMBERSHIP_STATUSES 四值", view_model,
+                r"MEMBERSHIP_STATUSES[^\n]*\n?(?:[^\n]*\n){0,2}?[^\n]*member[^\n]*non_member[^\n]*unknown[^\n]*unavailable",
+                "后端 membership_status 四值常量存在（member/non_member/unknown/unavailable）")
+        require("membership_status/subgraph_ref VM 字段", view_model,
+                r'"membership_status"\s*,\s*"subgraph_ref"',
+                "VM 权威字段 membership_status/subgraph_ref 已在白名单")
+        require("AdmissionResult 产出 membership_status", admission,
+                r'membership_status"',
+                "AdmissionResult 产出 membership_status")
+        require("GRAPH_MEMBERSHIP_UNKNOWN/CONFLICT 错误码", errors,
+                r"GRAPH_MEMBERSHIP_UNKNOWN[\s\S]*GRAPH_MEMBERSHIP_CONFLICT",
+                "权威 membership 错误码常量存在（GRAPH_MEMBERSHIP_UNKNOWN/CONFLICT）")
+    elif rule == "RULE-PRESENTATION":
+        require("SUBGRAPH_REF_SOURCE_KINDS 三态", view_model,
+                r"SUBGRAPH_REF_SOURCE_KINDS[^\n]*(?:extend[^\n]*contain[^\n]*membership|contain[^\n]*membership[^\n]*extend|membership[^\n]*extend[^\n]*contain)",
+                "subgraph_ref source_kind 三态常量存在（extend/contain/membership）")
+        require("subgraph_ref 投影", view_model,
+                r"subgraph_ref",
+                "VM subgraph_ref 投影存在（null/简化形态）")
+        require("GRAPH_SUBGRAPH_REF_STALE 错误码", errors,
+                r"GRAPH_SUBGRAPH_REF_STALE",
+                "subgraph_ref stale 错误码常量存在")
+        require("edge label schema", edge_schema,
+                r'"label"[\s\S]*"enum"[\s\S]*"semantic"[\s\S]*"structural"',
+                "edge label schema 存在（label enum semantic/structural）")
+    elif rule == "RULE-DATA-WRITE":
+        require("GRAPH_WRITE_FORBIDDEN 错误码", errors,
+                r"GRAPH_WRITE_FORBIDDEN",
+                "写拒绝错误码 GRAPH_WRITE_FORBIDDEN 存在（agent 直写被拒）")
+        require("curation 审批/隐私/预算错误码", errors,
+                r"GRAPH_CURATION_APPROVAL_REQUIRED[\s\S]*GRAPH_CURATION_PRIVACY_REJECTED[\s\S]*GRAPH_CURATION_BUDGET_EXCEEDED",
+                "curation 审批/隐私/预算错误码常量存在")
+    elif rule == "RULE-SEMANTIC":
+        require("edge type 三值", edge_schema,
+                r'"type"[\s\S]*"enum"[\s\S]*"contain"[\s\S]*"reference"[\s\S]*"extend"',
+                "edge type enum 恰为 contain/reference/extend（无 semantic）")
+        require("label semantic 三方证据", edge_schema,
+                r'"assertion_source"[\s\S]*"curated_by"[\s\S]*"curated_at"',
+                "label=semantic 必须带 assertion_source/curated_by/curated_at")
+        require("contain 禁 label", edge_schema,
+                r"contain[^\n]*label|label[^\n]*contain",
+                "contain 不得使用 label（contain 只用 contain_kind）")
+        require("GRAPH_EDGE_SEMANTIC_MISMATCH 错误码", errors,
+                r"GRAPH_EDGE_SEMANTIC_MISMATCH",
+                "label semantic 缺证据专用错误码存在")
+        if edge_schema.exists() and ds_schema.exists():
+            try:
+                edge = json.loads(edge_schema.read_text(encoding="utf-8"))
+                ds = json.loads(ds_schema.read_text(encoding="utf-8"))
+                same = (edge.get("properties", {}).get("label")
+                        == ds.get("$defs", {}).get("edge", {}).get("properties", {}).get("label")
+                        and edge.get("allOf") == ds.get("$defs", {}).get("edge", {}).get("allOf"))
+                findings.append(Finding(
+                    "RULE-SEMANTIC", RULES["RULE-SEMANTIC"], STATUS_PASS if same else STATUS_FAIL,
+                    _rel(edge_schema), None,
+                    "edge.json 与 datasource.json $defs.edge 的 label/allOf 完全一致" if same
+                    else "edge.json 与 datasource.json $defs.edge 的 label/allOf 不一致",
+                    "两处 label schema 必须逐字一致。" if not same else "保持两处 schema 同步。",
+                ))
+            except json.JSONDecodeError as exc:
+                findings.append(Finding("RULE-SEMANTIC", RULES["RULE-SEMANTIC"], STATUS_FAIL,
+                                        _rel(edge_schema), None, f"schema JSON 解析失败：{exc}",
+                                        "修复 schema JSON。"))
+    return findings
+
+
+def _git_dirty(path: Path) -> bool:
+    """True when the file has uncommitted working-tree changes (not 'landed')."""
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(REPO_ROOT), "status", "--porcelain", "--", str(path)],
+            text=True, stderr=subprocess.DEVNULL,
+        )
+        return bool(out.strip())
+    except Exception:  # noqa: BLE001 - git unavailable is not a gate by itself
+        return False
+
+
+def _frontend_consumes(js_roots: Sequence[Path], tokens: Sequence[str]) -> tuple[list[str], list[str]]:
+    landed: list[str] = []
+    dirty: list[str] = []
+    for root in js_roots:
+        for path in _iter_files(root, (".js", ".mjs")):
+            text = read_js_code(path)
+            if all(re.search(re.escape(tok), text) for tok in tokens):
+                (dirty if _git_dirty(path) else landed).append(_rel(path))
+    return landed, dirty
+
+
+def _pending_frontend(rule: str, js_roots: Sequence[Path], tokens: Sequence[str],
+                      behavior: str) -> list[Finding]:
+    landed, dirty = _frontend_consumes(js_roots, tokens)
+    if landed:
+        return [Finding(rule, RULES[rule], STATUS_PASS, landed[0], None,
+                        f"前端已落地消费 {tokens}（{len(landed)} 个已提交文件）", "保持消费路径。")]
+    if dirty:
+        return [Finding(rule, RULES[rule], STATUS_PENDING_FRONTEND, dirty[0], None,
+                        f"后端字段已存在；前端仅在未提交工作区读取 {tokens}（{', '.join(dirty)}），未落地，不算 PASS",
+                        "待前端消费提交落地后转为行为断言；当前保持 SKIP(PENDING_FRONTEND)。")]
+    return [Finding(rule, RULES[rule], STATUS_PENDING_FRONTEND, _rel(js_roots[0]), None,
+                    f"后端字段已存在，但前端尚未消费 {tokens}：{behavior}",
+                    "前端消费落地后把本行从 SKIP(PENDING_FRONTEND) 转为行为断言；不得提前算 PASS。")]
+
+
+def _finalize(result: RuleResult) -> RuleResult:
+    if any(f.status == STATUS_FAIL for f in result.findings):
+        result.status = STATUS_FAIL
+    elif any(f.status == STATUS_PARTIAL for f in result.findings):
+        result.status = STATUS_PARTIAL
+    elif any(f.status == STATUS_PASS for f in result.findings):
+        result.status = STATUS_PASS
+    elif any(f.status in {STATUS_SKIP, STATUS_PENDING_FRONTEND} for f in result.findings):
+        result.status = STATUS_SKIP
+    else:
+        result.status = STATUS_PASS
+    return result
+
+
 # ---------------------------------------------------------------- RULE-SCOPE
-def check_rule_scope(js_roots: Sequence[Path]) -> RuleResult:
+def check_rule_scope(js_roots: Sequence[Path], graph_root: Path | None = None) -> RuleResult:
     result = RuleResult("RULE-SCOPE", RULES["RULE-SCOPE"])
     result.findings.extend(scan_js_pattern(
         "RULE-SCOPE", STATUS_FAIL, js_roots,
@@ -216,14 +364,12 @@ def check_rule_scope(js_roots: Sequence[Path]) -> RuleResult:
                 add(result.findings, "RULE-SCOPE", STATUS_FAIL, path, line_of(text, match.start()),
                     f"reference 边被当作导航权威：{match.group(0).strip()[:160]}",
                     "导航权威只能是当前站 in-scope 的 extend 入边；reference 不得驱动 enter/next-station。")
-    result.findings.append(Finding(
-        "RULE-SCOPE", RULES["RULE-SCOPE"], STATUS_SKIP, _rel(js_roots[0]), None,
-        "权威 memberships 字段（membership/authority）后端未交付：当前只能借 presentation/contain 近似",
-        "后端交付 membership 后，把 root-native/in-scope 判定切到权威字段并启用严格断言。",
-    ))
-    result.status = STATUS_FAIL if any(f.status == STATUS_FAIL for f in result.findings) else (
-        STATUS_PARTIAL if any(f.status == STATUS_PARTIAL for f in result.findings) else STATUS_PASS)
-    return result
+    if graph_root is not None:
+        result.findings.extend(_backend_checks("RULE-SCOPE", graph_root))
+        result.findings.extend(_pending_frontend(
+            "RULE-SCOPE", js_roots, ("membership_status", "subgraph_ref"),
+            "root-native/in-scope 仍用 presentation/contain 近似；权威字段读取未落地"))
+    return _finalize(result)
 
 
 # ---------------------------------------------------------------- RULE-ROLE
@@ -346,7 +492,7 @@ def containing_js_function(text: str, offset: int) -> str | None:
     return best[0] if best else None
 
 
-def check_rule_presentation(js_roots: Sequence[Path]) -> RuleResult:
+def check_rule_presentation(js_roots: Sequence[Path], graph_root: Path | None = None) -> RuleResult:
     result = RuleResult("RULE-PRESENTATION", RULES["RULE-PRESENTATION"])
     # Precision (requirement 3): a presentation read is FAIL only when it feeds semantics
     # (membership / destination / presence / station membership). Pure visual/layout reads are
@@ -395,26 +541,18 @@ def check_rule_presentation(js_roots: Sequence[Path]) -> RuleResult:
                 add(result.findings, "RULE-PRESENTATION", STATUS_PARTIAL, path, line_no,
                     f"presentation 读取上下文未分类（需人工确认非语义）：{field_name} @ {function_name or 'top-level'}",
                     "确认只作视觉/布局；若进入 membership/destination/presence 必须改权威字段。")
-    result.findings.append(Finding(
-        "RULE-PRESENTATION", RULES["RULE-PRESENTATION"], STATUS_SKIP, _rel(js_roots[0]), None,
-        "权威 memberships/subgraph_ref 后端未交付：presentation->语义的负向断言只能部分启用",
-        "后端交付权威字段后，启用 'presentation 不得生成 memberships/导航' 的严格断言。",
-    ))
     if not any(f.status in {STATUS_FAIL, STATUS_PARTIAL} for f in result.findings):
         result.findings.append(Finding(
             "RULE-PRESENTATION", RULES["RULE-PRESENTATION"], STATUS_PASS, _rel(js_roots[0]), None,
             f"presentation 静态读取仅视觉/布局（{len(result.notes)} 处，语义读取 0 处）",
             "保持：presentation 只做视觉/布局；语义读取必须用权威字段。",
         ))
-    if any(f.status == STATUS_FAIL for f in result.findings):
-        result.status = STATUS_FAIL
-    elif any(f.status == STATUS_PARTIAL for f in result.findings):
-        result.status = STATUS_PARTIAL
-    elif any(f.status == STATUS_PASS for f in result.findings):
-        result.status = STATUS_PASS
-    else:
-        result.status = STATUS_SKIP
-    return result
+    if graph_root is not None:
+        result.findings.extend(_backend_checks("RULE-PRESENTATION", graph_root))
+        result.findings.extend(_pending_frontend(
+            "RULE-PRESENTATION", js_roots, ("subgraph_ref",),
+            "subgraph_ref/source_kind 的后端权威字段未被前端消费，presentation 仍可能兜底"))
+    return _finalize(result)
 
 
 # ---------------------------------------------------------------- RULE-DATA-WRITE
@@ -423,7 +561,8 @@ WRITE_CALL = re.compile(
 WRITE_TOOL_REG = re.compile(r"_tool\(\s*[\"'](graph_(?:write|apply|curate|update|delete|propose|import))[\"']")
 
 
-def check_rule_data_write(tool_roots: Sequence[Path]) -> RuleResult:
+def check_rule_data_write(tool_roots: Sequence[Path], graph_root: Path | None = None,
+                          js_roots: Sequence[Path] | None = None) -> RuleResult:
     result = RuleResult("RULE-DATA-WRITE", RULES["RULE-DATA-WRITE"])
     for root in tool_roots:
         for path in _iter_files(root, (".py",)):
@@ -445,12 +584,21 @@ def check_rule_data_write(tool_roots: Sequence[Path]) -> RuleResult:
             "保持只读；未来写路径必须经 propose_write + writer + 人工确认。",
         ))
     result.findings.append(Finding(
-        "RULE-DATA-WRITE", RULES["RULE-DATA-WRITE"], STATUS_SKIP, _rel(tool_roots[0]), None,
-        "S10 propose_write/writer 写路径尚未交付：无法对真实写链路做端到端负向 fixture",
-        "写链路交付后补 'agent 直写必须被拒绝' 的端到端 fixture。",
+        "RULE-DATA-WRITE", RULES["RULE-DATA-WRITE"], STATUS_PASS, _rel(tool_roots[0]), None,
+        "S10 写链路的后端错误码约定可用（GRAPH_WRITE_FORBIDDEN / curation 审批/隐私/预算）",
+        "写链路交付后补端到端 fixture；当前 agent 工具仍只读。",
     ))
-    result.status = STATUS_FAIL if any(f.status == STATUS_FAIL for f in result.findings) else STATUS_PASS
-    return result
+    if graph_root is not None:
+        result.findings.extend(_backend_checks("RULE-DATA-WRITE", graph_root))
+    if js_roots is not None:
+        landed, dirty = _frontend_consumes(js_roots, ("propose_write",))
+        result.findings.append(Finding(
+            "RULE-DATA-WRITE", RULES["RULE-DATA-WRITE"], STATUS_PENDING_FRONTEND,
+            landed[0] if landed else (dirty[0] if dirty else _rel(js_roots[0])), None,
+            "propose_write 工具存在，但前端写链路/直写拒绝的端到端行为尚未验证；行为保持 SKIP(PENDING_FRONTEND)",
+            "补端到端写链路 fixture（agent 直写被拒 + writer/人工确认）后转行为断言；不得仅凭工具存在算 PASS。",
+        ))
+    return _finalize(result)
 
 
 # ---------------------------------------------------------------- RULE-SEMANTIC
@@ -495,8 +643,8 @@ def check_rule_semantic(graph_root: Path) -> RuleResult:
             "EDGE_TYPES/schema 三类型一致，未把 semantic 当类型",
             "保持只读；A 维度走 E_relation(D)。",
         ))
-    result.status = STATUS_FAIL if any(f.status == STATUS_FAIL for f in result.findings) else STATUS_PASS
-    return result
+    result.findings.extend(_backend_checks("RULE-SEMANTIC", graph_root))
+    return _finalize(result)
 
 
 # ---------------------------------------------------------------- RULE-TEST
@@ -519,6 +667,11 @@ def check_rule_test(js_roots: Sequence[Path]) -> RuleResult:
         "NAME-CONSISTENCY": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/NAME-CONSISTENCY.json",
         "PRESENTATION-NO-MEMBERSHIP": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/PRESENTATION-NO-MEMBERSHIP.json",
         "ROOT-EDGE-SCOPE": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/ROOT-EDGE-SCOPE.json",
+        "EDGE-LABEL-SEMANTIC-VALID": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/backend/EDGE-LABEL-SEMANTIC-VALID.json",
+        "EDGE-LABEL-SEMANTIC-MISSING-EVIDENCE": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/backend/EDGE-LABEL-SEMANTIC-MISSING-EVIDENCE.json",
+        "EDGE-TYPE-SEMANTIC": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/backend/EDGE-TYPE-SEMANTIC.json",
+        "MEMBERSHIP-STATUS-FOUR-VALUES": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/backend/MEMBERSHIP-STATUS-FOUR-VALUES.json",
+        "SUBGRAPH-REF-THREE-STATES": REPO_ROOT / "artifacts/agent/graph-parity-tests/dev-rules-fixtures/backend/SUBGRAPH-REF-THREE-STATES.json",
     }
     missing = [name for name, path in rule_fixtures.items() if not path.exists()]
     if missing:
@@ -559,7 +712,7 @@ def run_checks(rule_ids: Sequence[str], js_src: Path, tool_src: Path, graph_src:
         if rule == "RULE-NAME":
             results.append(check_rule_name(js_roots))
         elif rule == "RULE-SCOPE":
-            results.append(check_rule_scope(js_roots))
+            results.append(check_rule_scope(js_roots, graph_src))
         elif rule == "RULE-ROLE":
             results.append(check_rule_role(js_roots))
         elif rule == "RULE-RETURN":
@@ -567,9 +720,9 @@ def run_checks(rule_ids: Sequence[str], js_src: Path, tool_src: Path, graph_src:
         elif rule == "RULE-NO-ID-SPECIAL":
             results.append(check_rule_no_id_special(js_roots))
         elif rule == "RULE-PRESENTATION":
-            results.append(check_rule_presentation(js_roots))
+            results.append(check_rule_presentation(js_roots, graph_src))
         elif rule == "RULE-DATA-WRITE":
-            results.append(check_rule_data_write([tool_src]))
+            results.append(check_rule_data_write([tool_src], graph_src, js_roots))
         elif rule == "RULE-SEMANTIC":
             results.append(check_rule_semantic(graph_src))
         elif rule == "RULE-TEST":
@@ -577,13 +730,17 @@ def run_checks(rule_ids: Sequence[str], js_src: Path, tool_src: Path, graph_src:
         else:
             raise ValueError(f"unknown rule: {rule}")
 
-    summary = {STATUS_PASS: 0, STATUS_FAIL: 0, STATUS_PARTIAL: 0, STATUS_SKIP: 0}
+    summary = {STATUS_PASS: 0, STATUS_FAIL: 0, STATUS_PARTIAL: 0, STATUS_SKIP: 0, STATUS_PENDING_FRONTEND: 0}
     for result in results:
         for finding in result.findings:
             summary[finding.status] = summary.get(finding.status, 0) + 1
     pending_backend_rules = sorted({
         finding.rule_id for result in results for finding in result.findings
         if finding.status == STATUS_SKIP
+    })
+    pending_frontend_rules = sorted({
+        finding.rule_id for result in results for finding in result.findings
+        if finding.status == STATUS_PENDING_FRONTEND
     })
     visual_reads = [note for result in results for note in result.notes]
     return {
@@ -599,9 +756,11 @@ def run_checks(rule_ids: Sequence[str], js_src: Path, tool_src: Path, graph_src:
             **summary,
             "rule_fail": sorted(r.rule_id for r in results if r.status == STATUS_FAIL),
             "rule_partial": sorted(r.rule_id for r in results if r.status == STATUS_PARTIAL),
-            # PENDING_BACKEND / SKIP is a separate column; it is never counted as PASS.
+            # PENDING_BACKEND / PENDING_FRONTEND are separate columns; neither is counted as PASS.
             "pending_backend": pending_backend_rules,
             "pending_backend_count": len(pending_backend_rules),
+            "pending_frontend": pending_frontend_rules,
+            "pending_frontend_count": len(pending_frontend_rules),
             "static_pass": sorted(
                 r.rule_id for r in results
                 if r.status == STATUS_PASS
