@@ -47,6 +47,11 @@ from memoria.graph.multilevel.errors import (
 
 # ── 冻结枚举 ────────────────────────────────────────────────────────────
 
+def _sha256_canonical(payload: object) -> str:
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256((text + "\n").encode("utf-8")).hexdigest()
+
+
 PRESENCE_SHOWN = "shown"
 PRESENCE_SUPPRESSED = "suppressed"
 PRESENCE_UNKNOWN = "unknown"
@@ -434,6 +439,13 @@ class AdmissionService:
         edges_out = self._assemble_edges(
             edge_candidates=edge_candidates, shown=shown_edge_ids,
         )
+        authority = self._authority_fields(
+            frame_spec=frame_spec, graph_view=graph_view, raw_edges=raw_edges,
+            edge_records=edge_records, id_map=id_map, mandatory=mandatory,
+            datasource_present=datasource is not None, source_available=source_available,
+        )
+        for node in nodes_out:
+            node.update(authority.get(str(node["id"]), {}))
 
         result = AdmissionResult(
             frame_spec=frame_spec,
@@ -808,6 +820,101 @@ class AdmissionService:
         return keep, counts
 
     # ── 内部：组装 ────────────────────────────────────────────────
+    # ── 内部：station 权威字段（S6-ADDENDUM-4）────────────────────────────
+    def _authority_fields(
+        self, *, frame_spec: FrameSpec, graph_view, raw_edges: Sequence[Mapping],
+        edge_records: Sequence[Mapping], id_map: Mapping[str, str],
+        mandatory: set[str], datasource_present: bool, source_available: bool,
+    ) -> dict[str, dict]:
+        """从当前站 contain(structural) / shown extend 派生只读权威字段。"""
+        view_ids = [str(n["id"]) for n in (graph_view.nodes or ())]
+        view_set = set(view_ids)
+        focus_v = str(id_map.get(frame_spec.focus, frame_spec.focus))
+        if not datasource_present or not source_available:
+            return {nid: {"membership_status": "unavailable", "subgraph_ref": None}
+                    for nid in view_ids}
+
+        adjacency: dict[str, set[str]] = {nid: set() for nid in view_ids}
+        refs_by_node: dict[str, list[dict]] = {nid: [] for nid in view_ids}
+        for edge in raw_edges:
+            if str(edge.get("type") or "") != "contain":
+                continue
+            if str(edge.get("contain_kind") or "structural") == "semantic":
+                continue
+            src = id_map.get(str(edge.get("source_id") or ""))
+            if src is None:
+                continue
+            for target in edge.get("targets") or ():
+                tgt = id_map.get(str(target))
+                if tgt is None or tgt == src:
+                    continue
+                adjacency.setdefault(src, set()).add(tgt)
+                adjacency.setdefault(tgt, set()).add(src)
+                edge_id = f"contain|{src}|{tgt}"
+                for nid in (src, tgt):
+                    refs_by_node.setdefault(nid, []).append({
+                        "source_kind": "contain",
+                        "stable_key": edge_id,
+                        "level_id": frame_spec.level,
+                        "view_family_id": frame_spec.view_family,
+                        "dimension_id": frame_spec.dimension_id,
+                        "evidence": {"kind": "contain_range", "ref": edge_id},
+                    })
+
+        component: set[str] = set()
+        if focus_v in adjacency:
+            stack = [focus_v]
+            while stack:
+                cur = stack.pop()
+                if cur in component:
+                    continue
+                component.add(cur)
+                stack.extend(adjacency.get(cur, ()))
+
+        shown_extend_targets: set[str] = set()
+        shown_incident: set[str] = set()
+        for rec in edge_records:
+            if rec.get("presence") != PRESENCE_SHOWN:
+                continue
+            src, tgt = rec.get("src_view"), rec.get("tgt_view")
+            if src in view_set:
+                shown_incident.add(str(src))
+            if tgt in view_set:
+                shown_incident.add(str(tgt))
+            if str(rec.get("type")) == "extend" and tgt in view_set:
+                shown_extend_targets.add(str(tgt))
+
+        out: dict[str, dict] = {}
+        for nid in view_ids:
+            refs = refs_by_node.get(nid, [])
+            if nid == focus_v or nid in mandatory or nid in component:
+                status = "member"
+            elif nid in shown_extend_targets or nid in shown_incident:
+                status = "non_member"
+            else:
+                status = "unknown"
+            row: dict = {"membership_status": status}
+            if refs:
+                row["membership_ref"] = refs
+            subgraph_ref = None
+            if nid in shown_extend_targets:
+                source_id = f"extend|{focus_v}|{nid}"
+                subgraph_ref = {
+                    "subgraph_id": _sha256_canonical({
+                        "level_id": frame_spec.level,
+                        "view_family_id": frame_spec.view_family,
+                        "dimension_id": frame_spec.dimension_id,
+                        "source_kind": "extend",
+                        "source_id": source_id,
+                    }),
+                    "source_kind": "extend",
+                    "source_edge_id": source_id,
+                    "reason_code": "extend.one_hop",
+                }
+            row["subgraph_ref"] = subgraph_ref
+            out[nid] = row
+        return out
+
     @staticmethod
     def _assemble_nodes(*, ordered_nodes: Sequence[dict], shown: set[str],
                         mandatory: set[str], focus: str,

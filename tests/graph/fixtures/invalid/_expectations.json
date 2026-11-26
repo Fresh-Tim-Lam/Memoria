@@ -63,5 +63,20 @@
     "schema": "edge",
     "code": "GRAPH_EDGE_INVALID",
     "path_has": "quote_sha256"
+  },
+  "edge-type-semantic.json": {
+    "schema": "edge",
+    "code": "GRAPH_EDGE_INVALID",
+    "path_has": "type"
+  },
+  "edge-label-contain.json": {
+    "schema": "edge",
+    "code": "GRAPH_EDGE_INVALID",
+    "path_has": "$"
+  },
+  "edge-label-semantic-missing-evidence.json": {
+    "schema": "edge",
+    "code": "GRAPH_EDGE_SEMANTIC_MISMATCH",
+    "path_has": "label"
   }
 }

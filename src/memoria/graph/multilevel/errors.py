@@ -57,6 +57,9 @@ GRAPH_EDGE_INVALID = "GRAPH_EDGE_INVALID"
 GRAPH_EDGE_DUPLICATE = "GRAPH_EDGE_DUPLICATE"
 GRAPH_EDGE_EVIDENCE_MISSING = "GRAPH_EDGE_EVIDENCE_MISSING"
 GRAPH_EDGE_SEMANTIC_MISMATCH = "GRAPH_EDGE_SEMANTIC_MISMATCH"
+GRAPH_MEMBERSHIP_UNKNOWN = "GRAPH_MEMBERSHIP_UNKNOWN"
+GRAPH_SUBGRAPH_REF_STALE = "GRAPH_SUBGRAPH_REF_STALE"
+GRAPH_MEMBERSHIP_CONFLICT = "GRAPH_MEMBERSHIP_CONFLICT"
 GRAPH_CURATION_CONFLICT = "GRAPH_CURATION_CONFLICT"
 GRAPH_CURATION_APPROVAL_REQUIRED = "GRAPH_CURATION_APPROVAL_REQUIRED"
 GRAPH_CURATION_PRIVACY_REJECTED = "GRAPH_CURATION_PRIVACY_REJECTED"
@@ -159,6 +162,21 @@ def _add2() -> list[ErrorSpec]:
     ]
 
 
+def _add4() -> list[ErrorSpec]:
+    """S6-ADDENDUM-4：成员/子图权威字段与 S6-ADDENDUM-5：semantic label 的新码（append-only）。"""
+    return [
+        ErrorSpec("GRAPH_MEMBERSHIP_UNKNOWN", GRAPH_INTERNAL, "warn",
+                  "graph.membership.unknown", "S6-ADDENDUM-2.md",
+                  "station 成员归属无法判定（unknown ≠ non_member；不得推成员/造 destination）"),
+        ErrorSpec("GRAPH_SUBGRAPH_REF_STALE", GRAPH_INTERNAL, "error",
+                  "graph.subgraph.ref_stale", "S6-ADDENDUM-2.md",
+                  "subgraph_ref 的 edition/来源已过期或不可解析"),
+        ErrorSpec("GRAPH_MEMBERSHIP_CONFLICT", GRAPH_INTERNAL, "warn",
+                  "graph.membership.conflict", "S6-ADDENDUM-2.md",
+                  "多 ref/多归属冲突，不能唯一判定 station 成员"),
+    ]
+
+
 def _fallback() -> ErrorSpec:
     return ErrorSpec(GRAPH_INTERNAL, "", "error", "graph.internal", "S6-contract-v1.md",
                      "未知错误 / 契约内部故障的兜底（S6-9：未知 ⇒ GRAPH_INTERNAL）")
@@ -166,7 +184,7 @@ def _fallback() -> ErrorSpec:
 
 #: 全部 canonical 码（含兜底），键 = code。
 ERROR_SPECS: dict[str, ErrorSpec] = {
-    s.code: s for s in (_s6() + _add1() + _add2() + [_fallback()])
+    s.code: s for s in (_s6() + _add1() + _add2() + _add4() + [_fallback()])
 }
 
 #: S6 本体贡献的码（含 S6-3，共 5 个）。

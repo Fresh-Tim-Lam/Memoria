@@ -297,6 +297,10 @@ class DataSourceReader:
         # DataSource 派生，B3 Admission 会漏语义边）。形状对齐 S0-1 G_sem。
         if edge.get("contain_kind") is not None:
             out["contain_kind"] = str(edge["contain_kind"])
+        # S6-ADDENDUM-5：label 仅 reference/extend 可用；contain 继续用 contain_kind。
+        # schema 会拒绝 type=semantic / contain+label / semantic 缺证据。
+        if edge.get("label") is not None:
+            out["label"] = str(edge["label"])
         if isinstance(edge.get("assertion_source"), dict):
             out["assertion_source"] = dict(edge["assertion_source"])
         if edge.get("curated_by") is not None:

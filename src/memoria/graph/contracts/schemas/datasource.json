@@ -7,15 +7,25 @@
   "x-contract-sources": {
     "S6-contract-v1.md": "40f12e5fd5946c8cc4ebdb71800579d3e9098f74ef7381ad65a2e51f389db82b",
     "S6-ADDENDUM-1.md": "f9918dfdc0586b297e06f4632f0a7313b16f14e527c475fde04dfe9eba7a48dd",
-    "S6-ADDENDUM-2.md": "45b99ab2f3235515581153400533b633101c77fde4f3eb7a6a638b70300531e7"
+    "S6-ADDENDUM-2.md": "45b99ab2f3235515581153400533b633101c77fde4f3eb7a6a638b70300531e7",
+    "S6-ADDENDUM-5.md": "f171b40d343d001b305352cfbc966f3f16871e5857bf0c494ccd504a29f5f8cb"
   },
   "type": "object",
-  "required": ["status", "canonical_id", "e_relation_min", "kps", "edges"],
+  "required": [
+    "status",
+    "canonical_id",
+    "e_relation_min",
+    "kps",
+    "edges"
+  ],
   "additionalProperties": false,
   "properties": {
     "status": {
       "type": "string",
-      "enum": ["ok", "empty_nosemantic"]
+      "enum": [
+        "ok",
+        "empty_nosemantic"
+      ]
     },
     "canonical_id": {
       "type": "string",
@@ -27,68 +37,247 @@
       "maxItems": 4,
       "items": {
         "type": "string",
-        "enum": ["contain(structural)", "contain(semantic)", "reference", "extend"]
+        "enum": [
+          "contain(structural)",
+          "contain(semantic)",
+          "reference",
+          "extend"
+        ]
       }
     },
     "kps": {
       "type": "array",
-      "items": {"$ref": "#/$defs/kp"}
+      "items": {
+        "$ref": "#/$defs/kp"
+      }
     },
     "edges": {
       "type": "array",
-      "items": {"$ref": "#/$defs/edge"}
+      "items": {
+        "$ref": "#/$defs/edge"
+      }
     }
   },
   "$defs": {
     "kp": {
       "type": "object",
-      "required": ["id", "kind"],
+      "required": [
+        "id",
+        "kind"
+      ],
       "additionalProperties": false,
       "properties": {
-        "id": {"type": "string", "minLength": 1},
-        "kind": {"type": "string", "enum": ["kp", "cluster"]},
-        "name": {"type": ["string", "null"]},
-        "label": {"type": ["string", "null"]},
-        "description": {"type": ["string", "null"]},
-        "file": {"type": ["string", "null"]},
-        "range_ok": {"type": "boolean"},
-        "start_line": {"type": ["integer", "null"], "minimum": 1},
-        "end_line": {"type": ["integer", "null"], "minimum": 1}
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "kp",
+            "cluster"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "range_ok": {
+          "type": "boolean"
+        },
+        "start_line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "end_line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
       }
     },
     "edge": {
       "type": "object",
-      "required": ["type", "source_id", "targets"],
+      "required": [
+        "type",
+        "source_id",
+        "targets"
+      ],
       "additionalProperties": false,
       "properties": {
-        "type": {"type": "string", "enum": ["contain", "reference", "extend"]},
-        "source_id": {"type": "string", "minLength": 1},
-        "targets": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-        "relevance": {"type": "number", "minimum": 0, "maximum": 1},
-        "derived": {"type": "boolean"},
-        "origin": {"type": "string", "enum": ["range", "link", "sidecar_edge"]},
-        "file": {"type": "string", "minLength": 1},
-        "line": {"type": "integer", "minimum": 1},
-        "no_build": {"type": "boolean"},
-        "derived_by": {"type": "string", "enum": ["author", "system_range", "system_link"]},
+        "type": {
+          "type": "string",
+          "enum": [
+            "contain",
+            "reference",
+            "extend"
+          ]
+        },
+        "source_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "targets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "relevance": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "derived": {
+          "type": "boolean"
+        },
+        "origin": {
+          "type": "string",
+          "enum": [
+            "range",
+            "link",
+            "sidecar_edge"
+          ]
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "no_build": {
+          "type": "boolean"
+        },
+        "derived_by": {
+          "type": "string",
+          "enum": [
+            "author",
+            "system_range",
+            "system_link"
+          ]
+        },
         "contain_kind": {
-          "type": ["string", "null"],
-          "enum": ["structural", "semantic", null],
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "structural",
+            "semantic",
+            null
+          ],
           "default": "structural"
         },
         "assertion_source": {
           "type": "object",
-          "required": ["file", "line_start", "line_end"],
+          "required": [
+            "file",
+            "line_start",
+            "line_end"
+          ],
           "properties": {
-            "file": {"type": "string", "minLength": 1},
-            "line_start": {"type": "integer", "minimum": 1},
-            "line_end": {"type": "integer", "minimum": 1},
-            "quote_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "line_start": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "line_end": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "quote_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
           }
         },
-        "curated_by": {"type": "string", "minLength": 1},
-        "curated_at": {"type": "string", "minLength": 1}
-      }
+        "curated_by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "curated_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "enum": [
+            "semantic",
+            "structural"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "description": "contain 不得使用 label（contain 只用 contain_kind）",
+          "not": {
+            "required": [
+              "label"
+            ],
+            "properties": {
+              "type": {
+                "const": "contain"
+              }
+            }
+          }
+        },
+        {
+          "description": "reference/extend 的 label=semantic 必须带三方证据",
+          "anyOf": [
+            {
+              "not": {
+                "required": [
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "const": "semantic"
+                  }
+                }
+              }
+            },
+            {
+              "required": [
+                "assertion_source",
+                "curated_by",
+                "curated_at"
+              ]
+            }
+          ]
+        }
+      ]
     }
   }
 }

@@ -360,6 +360,19 @@ def validate(instance: object, schema_name: str) -> ValidationResult:
     code = schema_failure_code(schema)
     errors: list[ValidationError] = []
     _validate(instance, schema, "$", schema, code, errors)
+    # S6-ADDENDUM-5：reference/extend 的 label=semantic 缺三方证据时给出**专用**码
+    # （结构/字段错误仍是 GRAPH_EDGE_INVALID；可见失败，不静默降级为结构边）。
+    if (schema_name == "edge" and isinstance(instance, dict)
+            and instance.get("label") == "semantic"
+            and instance.get("type") in ("reference", "extend")):
+        missing = [k for k in ("assertion_source", "curated_by", "curated_at")
+                   if not instance.get(k)]
+        if missing:
+            errors = [ValidationError(
+                "$.label",
+                f"label=semantic 缺证据字段 {missing}（S6-ADDENDUM-5）",
+                "GRAPH_EDGE_SEMANTIC_MISMATCH",
+            )]
     return ValidationResult(ok=not errors, schema_name=schema_name, errors=errors)
 
 

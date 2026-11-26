@@ -89,7 +89,7 @@ def test_vm_whitelist_constants_are_frozen() -> None:
         "id", "kind", "label", "role",
         "member_count", "aggregate_count", "representative", "root_exempt", "range_ok",
         "layout_group",
-        "presence", "rule_id",          # S3-ADDENDUM-1
+        "presence", "rule_id", "membership_status", "subgraph_ref",          # S3-ADDENDUM-1
     )
     assert VM_EDGE_FIELDS == (
         "id", "type", "state", "presence",

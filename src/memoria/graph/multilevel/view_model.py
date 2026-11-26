@@ -54,6 +54,7 @@ VM_NODE_FIELDS: tuple[str, ...] = (
     "member_count", "aggregate_count", "representative", "root_exempt", "range_ok",
     "layout_group",
     "presence", "rule_id",            # S3-ADDENDUM-1（view-status）
+    "membership_status", "subgraph_ref",  # S3-ADDENDUM-4（只读权威标记；membership_ref 不进 VM）
 )
 
 VM_NODE_REQUIRED: tuple[str, ...] = ("id", "kind", "label", "role")
@@ -69,6 +70,8 @@ VM_EDGE_REQUIRED: tuple[str, ...] = ("id", "type")
 #: VM 节点 kind / role（S3-1、R-S3-3：v1 只有 member，无 bridge 视觉）。
 VM_NODE_KINDS: tuple[str, ...] = ("kp", "cluster")
 VM_NODE_ROLES: tuple[str, ...] = ("member",)
+MEMBERSHIP_STATUSES: tuple[str, ...] = ("member", "non_member", "unknown", "unavailable")
+SUBGRAPH_REF_SOURCE_KINDS: tuple[str, ...] = ("extend", "contain", "membership")
 
 #: 边 ``state`` 唯一合法值（bridge 叠加；B3 不计算桥 ⇒ 默认不产出）。
 VM_EDGE_STATES: tuple[str, ...] = ("bridge_only",)
@@ -141,7 +144,24 @@ class ViewModelBuilder:
                 node["rule_id"] = str(rule_id)
             if nid in layout_groups:
                 node["layout_group"] = _clean_layout_group(layout_groups[nid], node["kind"])
-            nodes.append(_project(node, VM_NODE_FIELDS))
+            membership_status = rec.get("membership_status")
+            if membership_status is not None:
+                node["membership_status"] = str(membership_status)
+            projected = _project(node, VM_NODE_FIELDS)
+            # 三态语义：字段存在且为 null = 已计算但无权威入口；省略 = 未计算。
+            # _project 会丢弃 None，因此这里必须显式保留 null。
+            if "subgraph_ref" in rec:
+                sr = rec["subgraph_ref"]
+                if sr is None:
+                    projected["subgraph_ref"] = None
+                else:
+                    # S3-ADDENDUM-4：VM 只保留精简形态 {subgraph_id, source_kind}；
+                    # 完整 evidence/source_edge_id/reason_code 留在 AdmissionResult/ViewResponse。
+                    projected["subgraph_ref"] = {
+                        "subgraph_id": str(sr.get("subgraph_id") or ""),
+                        "source_kind": str(sr.get("source_kind") or ""),
+                    }
+            nodes.append(projected)
 
         edges: list[dict] = []
         for rec in admission.edges:
@@ -237,6 +257,20 @@ def validate_vm(vm: Mapping) -> list[str]:
                 problems.append(f"nodes[{idx}] layout_group 不得用于 cluster")
             if node["layout_group"].get("semantic") is not False:
                 problems.append(f"nodes[{idx}] layout_group.semantic 必须 false")
+        if "membership_status" in node and node["membership_status"] not in MEMBERSHIP_STATUSES:
+            problems.append(f"nodes[{idx}] membership_status 非法：{node['membership_status']!r}")
+        if "subgraph_ref" in node:
+            sr = node["subgraph_ref"]
+            if sr is not None:
+                if not isinstance(sr, dict):
+                    problems.append(f"nodes[{idx}] subgraph_ref 必须是 null/object")
+                else:
+                    if set(sr) - {"subgraph_id", "source_kind"}:
+                        problems.append(f"nodes[{idx}] subgraph_ref VM 精简形态不得含额外字段：{sorted(set(sr))}")
+                    if not isinstance(sr.get("subgraph_id"), str) or not sr.get("subgraph_id"):
+                        problems.append(f"nodes[{idx}] subgraph_ref.subgraph_id 缺失")
+                    if sr.get("source_kind") not in SUBGRAPH_REF_SOURCE_KINDS:
+                        problems.append(f"nodes[{idx}] subgraph_ref.source_kind 非法：{sr.get('source_kind')!r}")
 
     for idx, edge in enumerate(vm.get("edges") or []):
         extra = sorted(set(edge) - set(VM_EDGE_FIELDS))

@@ -270,6 +270,8 @@ def _valid_cases() -> list[tuple[str, str]]:
         "edge-full.json": "edge",
         "edge-semantic.json": "edge",            # R-B2-3：语义标记 + 策展身份
         "edge-structural-explicit.json": "edge",  # R-B2-3：显式 structural
+        "edge-label-semantic.json": "edge",       # S6-ADDENDUM-5：label=semantic + 证据
+        "edge-label-structural.json": "edge",     # S6-ADDENDUM-5：reference/extend label=structural
         "kp-min.json": "kp",
         "kp-full.json": "kp",
         "datasource.json": "datasource",
