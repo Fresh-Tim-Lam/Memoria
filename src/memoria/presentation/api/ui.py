@@ -1804,6 +1804,126 @@ class UIAPI:
             return {"status": "error", "code": "no_kb", "message": "请先打开知识库"}
         records = take_proposals(kb)
         return {"status": "ok", "records": records, "plans": [row.get("plan") for row in records]}
+
+    # ── WP3：S10 proposal 人确认 + preflight（只到 PREFLIGHT_OK；无 apply）──────
+    # 这些 RPC 只由 UI/presenter 调用；agent 工具面没有这些入口。actor_role 仅用于
+    # 防御性拒绝 agent 直调，不是认证机制（真正的边界是工具面不可达 + 人类操作）。
+    def agent_proposal_list(
+        self, kb_path: str | None = None, status: str | None = None
+    ) -> dict:
+        """列出 proposal 摘要（不返回 token signature）；可按状态过滤。"""
+        from memoria.services.agent import proposals
+
+        kb = self._agent_kb(kb_path)
+        if kb is None:
+            return {"status": "error", "code": "no_kb", "message": "请先打开知识库"}
+        try:
+            rows = proposals.list_proposals(kb, status_filter=status)
+        except proposals.ProposalStoreError as exc:
+            return {"status": "error", "code": exc.code, "message": exc.message}
+        return {"status": "ok", "proposals": rows}
+
+    def agent_proposal_get(self, proposal_id: str, kb_path: str | None = None) -> dict:
+        """读取单个 proposal + status（脱敏：不返回 approval signature）。"""
+        from memoria.services.agent import proposals
+
+        kb = self._agent_kb(kb_path)
+        if kb is None:
+            return {"status": "error", "code": "no_kb", "message": "请先打开知识库"}
+        try:
+            proposal = proposals.load_proposal(kb, str(proposal_id or ""))
+            status = proposals.load_status(kb, str(proposal_id or ""))
+        except proposals.ProposalStoreError as exc:
+            return {"status": "error", "code": exc.code, "message": exc.message}
+        safe_status = dict(status)
+        approval = safe_status.get("approval")
+        if isinstance(approval, dict):
+            approval = dict(approval)
+            approval.pop("signature", None)
+            safe_status["approval"] = approval
+        return {"status": "ok", "proposal": proposal, "proposal_status": safe_status}
+
+    # 兼容复数命名；语义与 agent_proposal_list 相同。
+    def agent_proposals_list(
+        self, kb_path: str | None = None, status: str | None = None
+    ) -> dict:
+        return self.agent_proposal_list(kb_path, status)
+
+    def agent_proposal_approve(
+        self,
+        proposal_id: str,
+        kb_path: str | None = None,
+        approved_by: str | None = None,
+        decision_id: str | None = None,
+        ttl_s: int | None = None,
+        actor_role: str = "presenter",
+    ) -> dict:
+        """PROPOSED → APPROVED；只有 human/presenter；agent 直调返回 GRAPH_WRITE_FORBIDDEN。"""
+        from memoria.services.agent import proposals
+
+        kb = self._agent_kb(kb_path)
+        if kb is None:
+            return {"status": "error", "code": "no_kb", "message": "请先打开知识库"}
+        try:
+            return proposals.approve_proposal(
+                kb,
+                str(proposal_id or ""),
+                approved_by=str(approved_by or "presenter"),
+                decision_id=str(decision_id or ""),
+                actor_role=actor_role,
+                ttl_s=ttl_s,
+            )
+        except proposals.ProposalStoreError as exc:
+            return {"status": "error", "code": exc.code, "message": exc.message}
+
+    def agent_proposal_reject(
+        self,
+        proposal_id: str,
+        kb_path: str | None = None,
+        rejected_by: str | None = None,
+        reason: str = "",
+        decision_id: str | None = None,
+        actor_role: str = "presenter",
+    ) -> dict:
+        """PROPOSED → REJECTED；只有 human/presenter；拒绝后无 token。"""
+        from memoria.services.agent import proposals
+
+        kb = self._agent_kb(kb_path)
+        if kb is None:
+            return {"status": "error", "code": "no_kb", "message": "请先打开知识库"}
+        try:
+            return proposals.reject_proposal(
+                kb,
+                str(proposal_id or ""),
+                rejected_by=str(rejected_by or "presenter"),
+                reason=str(reason or ""),
+                decision_id=decision_id,
+                actor_role=actor_role,
+            )
+        except proposals.ProposalStoreError as exc:
+            return {"status": "error", "code": exc.code, "message": exc.message}
+
+    def agent_proposal_preflight(
+        self,
+        proposal_id: str,
+        kb_path: str | None = None,
+        actor_role: str = "presenter",
+    ) -> dict:
+        """APPROVED → PREFLIGHT_OK：重跑 validate/preview + G1–G10 可读门禁；不 backup/apply。"""
+        from memoria.services.agent import proposals
+
+        kb = self._agent_kb(kb_path)
+        if kb is None:
+            return {"status": "error", "code": "no_kb", "message": "请先打开知识库"}
+        try:
+            return proposals.preflight_proposal(
+                kb,
+                str(proposal_id or ""),
+                actor_role=actor_role,
+                service=self._plan_service(kb),
+            )
+        except proposals.ProposalStoreError as exc:
+            return {"status": "error", "code": exc.code, "message": exc.message}
     # ── 版本更新（task-180；受「出网」开关控制，fail-open）─────────────────
 
     def get_update_state(self) -> dict:

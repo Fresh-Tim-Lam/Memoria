@@ -84,6 +84,7 @@
 
   /** 角色标签：人工确认的卡是「计划确认」；agent **已经写完**的回执是「已写入」。 */
   function roleLabel(state) {
+    if (state && state.kind === "proposal") return "待确认提案";
     return state && state.res ? T("plan.doneTitle") : T("plan.role");
   }
 
@@ -91,6 +92,7 @@
   function renderState(state) {
     if (state.kind === "preview") renderPreview(state.plan, state.preview);
     else if (state.kind === "problems") showPreviewProblems(state.plan, state.preview);
+    else if (state.kind === "proposal") renderProposal(state.proposal, state.proposalStatus);
     else showResult(state.res, state.plan);
   }
 
@@ -514,7 +516,129 @@
     if (el) el.__session = o.sessionId || null;
   }
 
-  /** 纯渲染（不打 RPC）：预览结果 → 卡片；也是切语言时那个"原地重绘"的目标。 */
+  // ── WP3：proposal 人确认卡（approve / reject / preflight；**没有 apply 按钮**）────
+  function proposalStatusText(status) {
+    const s = (status && status.status) || "PROPOSED";
+    return (
+      {
+        PROPOSED: "待确认",
+        APPROVED: "已批准，待 preflight",
+        PREFLIGHT_OK: "preflight 通过，待 writer apply",
+        REJECTED: "已拒绝",
+      }[s] || s
+    );
+  }
+
+  async function refreshProposalCard(el, proposalId) {
+    const res = await A()
+      .call("agent_proposal_get", proposalId, null)
+      .catch((e) => ({ status: "error", code: "rpc_failed", message: String(e) }));
+    if (!res || res.status !== "ok") {
+      showProposalError(el, (res && (res.message || res.code)) || "读取 proposal 失败");
+      return;
+    }
+    renderProposal(res.proposal, res.proposal_status, el);
+  }
+
+  async function proposalAction(el, act, proposalId) {
+    const buttons = Array.from(el.querySelectorAll("button[data-act]"));
+    buttons.forEach((b) => (b.disabled = true));
+    let res;
+    try {
+      if (act === "approve") {
+        res = await A().call(
+          "agent_proposal_approve", proposalId, null, "human", "ui-approval-" + Date.now(), null,
+          "presenter"
+        );
+      } else if (act === "reject") {
+        res = await A().call(
+          "agent_proposal_reject", proposalId, null, "human", "用户拒绝", null, "presenter"
+        );
+      } else if (act === "preflight") {
+        res = await A().call("agent_proposal_preflight", proposalId, null, "presenter");
+      }
+    } catch (e) {
+      res = { status: "error", code: "rpc_failed", message: String(e) };
+    }
+    if (!res || res.status !== "ok") {
+      showProposalError(el, (res && (res.message || res.code)) || "操作失败");
+      buttons.forEach((b) => (b.disabled = false));
+      return;
+    }
+    await refreshProposalCard(el, proposalId);
+  }
+
+  function showProposalError(el, message) {
+    const row = document.createElement("div");
+    row.className = "plan-errors";
+    row.textContent = "Error: " + String(message || "");
+    el.appendChild(row);
+  }
+
+  function renderProposal(proposal, proposalStatus, into) {
+    const p = proposal || {};
+    const status = proposalStatus || {};
+    const risk = p.risk || {};
+    const preview = p.preview || {};
+    const files = preview.files || [];
+    const rows = [
+      `<div class="plan-summary">proposal ${esc(p.proposal_id || "")} · ${esc(proposalStatusText(status))}</div>`,
+      clipped("plan-intent", String(p.rationale || "")),
+      `<div class="plan-note">expected_edition: ${esc(String(p.expected_edition || "").slice(0, 16))}…</div>`,
+      `<div class="plan-note">risk: ${esc(String(risk.level || "unknown"))} · reversible: ${esc(String(risk.reversible !== false))}</div>`,
+      preview && files.length ? `<div class="plan-files">${fileBlocks(preview)}</div>` : "",
+      (Array.isArray(p.evidence) && p.evidence.length)
+        ? `<div class="plan-note">evidence: ${p.evidence.length} 条</div>` : "",
+      `<div class="plan-note">rollback: ${esc(String((p.rollback_plan || {}).strategy || "undo_step"))}（备份必须先于 apply）</div>`,
+      `<div class="plan-note">下一步：${esc(String(status.next_step || p.next_step || ""))}</div>`,
+    ];
+    const current = String(status.status || "PROPOSED");
+    let actions = "";
+    if (current === "PROPOSED") {
+      actions = buttons([
+        { act: "approve", label: "批准（人工确认）", cls: "primary -btn--sm" },
+        { act: "reject", label: "拒绝" },
+      ]);
+    } else if (current === "APPROVED") {
+      actions = buttons([{ act: "preflight", label: "运行 preflight", cls: "primary -btn--sm" }]);
+    }
+    const el = place(
+      `<div class="plan-proposal">${rows.join("")}${actions}</div>`,
+      { kind: "proposal", proposal: p, proposalStatus: status, proposalId: p.proposal_id },
+      into
+    );
+    if (el) {
+      el.querySelectorAll("[data-act]").forEach((btn) => {
+        const act = btn.getAttribute("data-act");
+        if (!["approve", "reject", "preflight"].includes(act)) return;
+        btn.addEventListener("click", () => proposalAction(el, act, p.proposal_id));
+      });
+    }
+    return el;
+  }
+
+  /** 打开一张 proposal 确认卡（RPC 读取完整 proposal/status；**没有 apply**）。 */
+  async function openProposal(proposalOrId, opts) {
+    const o = opts || {};
+    const id = typeof proposalOrId === "string" ? proposalOrId : (proposalOrId && proposalOrId.proposal_id);
+    if (!id) return null;
+    const res = await A()
+      .call("agent_proposal_get", id, o.kbPath || null)
+      .catch((e) => ({ status: "error", code: "rpc_failed", message: String(e) }));
+    if (!res || res.status !== "ok") {
+      console.warn("[plan] proposal 读取失败", res);
+      return null;
+    }
+    return renderProposal(res.proposal, res.proposal_status, o.into);
+  }
+
+  async function listProposals(status) {
+    const res = await A()
+      .call("agent_proposal_list", null, status || null)
+      .catch((e) => ({ status: "error", code: "rpc_failed", message: String(e) }));
+    return (res && res.status === "ok" && res.proposals) || [];
+  }
+
   function renderPreview(plan, preview, into) {
     const files = preview.files || [];
     const total = files.reduce((n, f) => n + ((f.ops || []).length), 0);
@@ -595,8 +719,12 @@
   // ── 智能体写完之后：把"写了什么"交给对话栏的**写入状态条**（人定稿 2026-09-21）──────────
   //    不再单独插一张回执卡 —— 撤销按钮只在**最新一条回复下方**出现（由 `agent-panel.js` 渲染）。
 
-  /** 一条写入回执 ⇒ 状态条（`MemoriaAgentPanel.setWriteState()`）。 */
+  /** 一条写入回执 ⇒ 状态条（`MemoriaAgentPanel.setWriteState()`）；WP2 proposal 回执 ⇒ 确认卡。 */
   function publishRecord(rec, sessionId) {
+    if (rec && rec.proposal_id && !rec.result) {
+      openProposal(rec.proposal_id, { sessionId: sessionId || rec.session_id || null });
+      return;
+    }
     if (!rec || !rec.plan) return;
     publishWriteState(rec, sessionId || rec.session_id || null);
   }
@@ -641,6 +769,8 @@
   global.MemoriaPlan = {
     open,
     openFromText,
+    openProposal,
+    listProposals,
     close,
     undo: undoWrite,
     mountEntry,

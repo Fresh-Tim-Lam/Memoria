@@ -265,3 +265,182 @@ class WriteCapability:
 
 #: 核心写能力：`propose_write`（改库内任意 md / sidecar；`**` = 库内全路径，不越库）。
 WRITE_CAPABILITY = WriteCapability(name="kb.write", permissions_write=("**",), approval_min="confirm")
+
+
+# ── WP3：S10 proposal 的人确认令牌（与工具审批档独立，但同属审批域）──────────────
+# 令牌只由 human/presenter 的 approve 产生；agent 工具不可达。一次性状态由 proposal
+# status.json 的 `approval_used` 记录（apply 时 consume），本模块只负责签发/验签。
+APPROVAL_TOKEN_SCHEMA = "curation-approval/v1"
+APPROVAL_DEFAULT_TTL_S = 24 * 60 * 60
+
+_FALLBACK_APPROVAL_SECRET = __import__("secrets").token_bytes(32)
+
+
+class ApprovalTokenError(ValueError):
+    """审批令牌无效/过期/被篡改；`code` 对齐 S6-ADDENDUM-6。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _approval_secret() -> bytes:
+    # 生产可由部署方注入稳定密钥；未注入时用进程级随机密钥（重启失效，符合 fail-closed）。
+    env = __import__("os").environ.get("MEMORIA_APPROVAL_SECRET")
+    return str(env).encode("utf-8") if env else _FALLBACK_APPROVAL_SECRET
+
+
+def _approval_canonical(payload: Mapping[str, Any]) -> bytes:
+    import json
+
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _approval_sign(payload: Mapping[str, Any]) -> str:
+    import hashlib
+    import hmac
+
+    return hmac.new(_approval_secret(), _approval_canonical(payload), hashlib.sha256).hexdigest()
+
+
+def _approval_expires_at(approved_at: str, ttl_s: int) -> str:
+    from datetime import datetime, timedelta, timezone
+
+    dt = datetime.fromisoformat(str(approved_at).replace("Z", "+00:00"))
+    return (dt + timedelta(seconds=int(ttl_s))).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _approval_now_iso(now: Any = None) -> str:
+    from datetime import datetime, timezone
+
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif isinstance(now, str):
+        return now
+    return now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalToken:
+    """A10-3：绑定 proposal hash + edition + decision + TTL 的 HMAC 令牌。"""
+
+    approval_id: str
+    proposal_id: str
+    proposal_sha256: str
+    expected_edition: str
+    approved_by: str
+    approved_at: str
+    expires_at: str
+    decision_id: str
+    ttl_s: int
+    signature: str
+    schema_version: str = APPROVAL_TOKEN_SCHEMA
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "approval_id": self.approval_id,
+            "proposal_id": self.proposal_id,
+            "proposal_sha256": self.proposal_sha256,
+            "expected_edition": self.expected_edition,
+            "approved_by": self.approved_by,
+            "approved_at": self.approved_at,
+            "expires_at": self.expires_at,
+            "decision_id": self.decision_id,
+            "ttl_s": self.ttl_s,
+            "signature": self.signature,
+        }
+
+    @classmethod
+    def from_value(cls, value: Any) -> "ApprovalToken":
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, Mapping):
+            raise ApprovalTokenError("GRAPH_CURATION_APPROVAL_INVALID", "approval token 不是对象")
+        required = (
+            "approval_id", "proposal_id", "proposal_sha256", "expected_edition",
+            "approved_by", "approved_at", "expires_at", "decision_id", "ttl_s", "signature",
+        )
+        missing = [key for key in required if not value.get(key)]
+        if missing:
+            raise ApprovalTokenError("GRAPH_CURATION_APPROVAL_INVALID", f"approval token 缺字段：{missing}")
+        return cls(
+            approval_id=str(value["approval_id"]),
+            proposal_id=str(value["proposal_id"]),
+            proposal_sha256=str(value["proposal_sha256"]),
+            expected_edition=str(value["expected_edition"]),
+            approved_by=str(value["approved_by"]),
+            approved_at=str(value["approved_at"]),
+            expires_at=str(value["expires_at"]),
+            decision_id=str(value["decision_id"]),
+            ttl_s=int(value.get("ttl_s") or APPROVAL_DEFAULT_TTL_S),
+            signature=str(value["signature"]),
+            schema_version=str(value.get("schema_version") or APPROVAL_TOKEN_SCHEMA),
+        )
+
+
+def issue_approval_token(
+    proposal: Mapping[str, Any],
+    *,
+    approved_by: str,
+    decision_id: str,
+    ttl_s: int = APPROVAL_DEFAULT_TTL_S,
+    now: Any = None,
+) -> ApprovalToken:
+    """由 human/presenter 的 approve 调用；签发后存 status.json，apply 时消费。"""
+    import secrets
+
+    if not str(approved_by or "").strip():
+        raise ApprovalTokenError("GRAPH_CURATION_APPROVAL_INVALID", "approved_by 不能为空（必须是人/presenter）")
+    if not str(decision_id or "").strip():
+        raise ApprovalTokenError("GRAPH_CURATION_APPROVAL_INVALID", "decision_id 不能为空")
+    approved_at = _approval_now_iso(now)
+    expires_at = _approval_expires_at(approved_at, ttl_s)
+    proposal_id = str(proposal.get("proposal_id") or "")
+    proposal_sha = str(proposal.get("proposal_sha256") or "")
+    expected = str(proposal.get("expected_edition") or "")
+    if not proposal_id or not proposal_sha or not expected:
+        raise ApprovalTokenError("GRAPH_CURATION_APPROVAL_INVALID", "proposal 缺 proposal_id/proposal_sha256/expected_edition")
+    token = ApprovalToken(
+        approval_id="ap_" + secrets.token_hex(8),
+        proposal_id=proposal_id,
+        proposal_sha256=proposal_sha,
+        expected_edition=expected,
+        approved_by=str(approved_by).strip(),
+        approved_at=approved_at,
+        expires_at=expires_at,
+        decision_id=str(decision_id).strip(),
+        ttl_s=int(ttl_s),
+        signature="",
+    )
+    payload = token.to_dict()
+    payload.pop("signature", None)
+    return ApprovalToken(**{**token.to_dict(), "signature": _approval_sign(payload)})
+
+
+def validate_approval_token(
+    token: Any,
+    proposal: Mapping[str, Any],
+    *,
+    now: Any = None,
+) -> ApprovalToken:
+    """验签 + 绑定校验 + TTL；不消费（一次性消费由 proposals.consume_approval 负责）。"""
+    import hmac
+
+    parsed = ApprovalToken.from_value(token)
+    payload = parsed.to_dict()
+    declared = str(payload.pop("signature"))
+    expected_sig = _approval_sign(payload)
+    if not hmac.compare_digest(str(declared), expected_sig):
+        raise ApprovalTokenError("GRAPH_CURATION_APPROVAL_INVALID", "approval token 签名无效/被篡改")
+    if parsed.proposal_id != str(proposal.get("proposal_id") or ""):
+        raise ApprovalTokenError("GRAPH_CURATION_APPROVAL_STALE", "approval 绑定的 proposal_id 不匹配")
+    if parsed.proposal_sha256 != str(proposal.get("proposal_sha256") or ""):
+        raise ApprovalTokenError("GRAPH_CURATION_APPROVAL_STALE", "approval 绑定的 proposal_sha256 不匹配")
+    if parsed.expected_edition != str(proposal.get("expected_edition") or ""):
+        raise ApprovalTokenError("GRAPH_CURATION_APPROVAL_STALE", "approval 绑定的 expected_edition 不匹配")
+    now_iso = _approval_now_iso(now)
+    if now_iso > parsed.expires_at:
+        raise ApprovalTokenError("GRAPH_CURATION_APPROVAL_STALE", "approval token 已过期")
+    return parsed

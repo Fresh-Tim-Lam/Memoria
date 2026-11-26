@@ -41,11 +41,22 @@ MAX_PROPOSAL_BYTES = 1024 * 1024
 _PROCESS_DIR_PARTS = frozenset({".git", ".memoria/agent", ".memoria/cache", ".memoria/build"})
 
 STATUS_PROPOSED = "PROPOSED"
+STATUS_APPROVED = "APPROVED"
+STATUS_PREFLIGHT_OK = "PREFLIGHT_OK"
+STATUS_REJECTED = "REJECTED"
 NEXT_STEP_HUMAN_CONFIRM = "human_confirm_required"
+NEXT_STEP_PREFLIGHT = "preflight_ready"
+APPROVER_ROLES = frozenset({"human", "presenter"})
+WRITER_ROLE = "writer"
 
 
 class ProposalStoreError(RuntimeError):
-    """proposal store 写入/读取失败（调用方应转成工具错误，不得假装成功）。"""
+    """proposal store / approval / preflight 失败（调用方转成结构化错误，不得假装成功）。"""
+
+    def __init__(self, message: str, code: str = "GRAPH_CURATION_INPUT_INVALID") -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
 
 
 def canonical_json(value: Any) -> str:
@@ -481,3 +492,317 @@ def load_proposal(kb_path: str, proposal_id: str) -> dict[str, Any]:
     if declared != actual:
         raise ProposalStoreError(f"proposal hash 不匹配: {proposal_id}")
     return data
+
+
+# ── WP3：approve / reject / preflight（人确认）────────────────────────────────
+
+def _require_actor(actor_role: str, *, allowed: frozenset[str]) -> str:
+    role = str(actor_role or "").strip().lower()
+    if role not in allowed:
+        raise ProposalStoreError(
+            f"角色 {role or '(empty)'} 不允许此操作；只允许 {sorted(allowed)}（agent 工具不可达）",
+            "GRAPH_WRITE_FORBIDDEN",
+        )
+    return role
+
+
+def load_status(kb_path: str, proposal_id: str) -> dict[str, Any]:
+    path = status_file(kb_path, proposal_id)
+    if not path.is_file():
+        return _status_payload(load_proposal(kb_path, proposal_id))
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise ProposalStoreError(f"读取 proposal status 失败 {proposal_id}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ProposalStoreError(f"proposal status 不是对象: {proposal_id}")
+    return data
+
+
+def _write_status(kb_path: str, proposal_id: str, status: Mapping[str, Any]) -> dict[str, Any]:
+    payload = dict(status)
+    payload.setdefault("schema_version", STATUS_SCHEMA_VERSION)
+    payload["proposal_id"] = proposal_id
+    _atomic_write_json(status_file(kb_path, proposal_id), payload)
+    return payload
+
+
+def _history_append(status: Mapping[str, Any], event: str, actor: str, extra: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+    history = [dict(row) for row in (status.get("history") or []) if isinstance(row, Mapping)]
+    row = {"event": event, "at": utc_now_iso(), "actor": actor}
+    if extra:
+        row.update({str(k): v for k, v in extra.items()})
+    history.append(row)
+    return history
+
+
+def _approval_from_status(status: Mapping[str, Any]) -> dict[str, Any]:
+    approval = status.get("approval")
+    if not isinstance(approval, Mapping):
+        raise ProposalStoreError("proposal 尚未 approval", "GRAPH_CURATION_APPROVAL_REQUIRED")
+    return dict(approval)
+
+
+def approve_proposal(
+    kb_path: str,
+    proposal_id: str,
+    *,
+    approved_by: str,
+    decision_id: str,
+    actor_role: str = "presenter",
+    ttl_s: int | None = None,
+) -> dict[str, Any]:
+    """PROPOSED → APPROVED；只有 human/presenter；agent 调用一律拒绝。"""
+    _require_actor(actor_role, allowed=APPROVER_ROLES)
+    proposal = load_proposal(kb_path, proposal_id)
+    status = load_status(kb_path, proposal_id)
+    current = str(status.get("status") or STATUS_PROPOSED)
+    if current in {STATUS_APPROVED, STATUS_PREFLIGHT_OK}:
+        raise ProposalStoreError("proposal 已批准，不能重复 approve", "GRAPH_CURATION_APPROVAL_INVALID")
+    if current != STATUS_PROPOSED:
+        raise ProposalStoreError(f"proposal 状态 {current} 不能 approve", "GRAPH_CURATION_APPROVAL_INVALID")
+    from memoria.services.agent.approvals import issue_approval_token
+
+    ttl = int(ttl_s or PROPOSAL_TTL_SECONDS)
+    try:
+        token = issue_approval_token(
+            proposal, approved_by=approved_by, decision_id=decision_id, ttl_s=ttl
+        )
+    except Exception as exc:  # ApprovalTokenError / 兼容调用方
+        code = getattr(exc, "code", "GRAPH_CURATION_APPROVAL_INVALID")
+        raise ProposalStoreError(str(exc), code) from exc
+    updated = dict(status)
+    updated.update(
+        {
+            "status": STATUS_APPROVED,
+            "approved_by": token.approved_by,
+            "approved_at": token.approved_at,
+            "approval_id": token.approval_id,
+            "decision_id": token.decision_id,
+            "approval": token.to_dict(),
+            "approval_used": False,
+            "next_step": NEXT_STEP_PREFLIGHT,
+        }
+    )
+    updated["history"] = _history_append(updated, "approve", token.approved_by, {"approval_id": token.approval_id})
+    _write_status(kb_path, proposal_id, updated)
+    return {
+        "status": "ok",
+        "proposal_id": proposal_id,
+        "proposal_sha256": proposal.get("proposal_sha256"),
+        "approval": token.to_dict(),
+        "approval_id": token.approval_id,
+        "next_step": "preflight_required",
+    }
+
+
+def reject_proposal(
+    kb_path: str,
+    proposal_id: str,
+    *,
+    rejected_by: str,
+    reason: str,
+    actor_role: str = "presenter",
+    decision_id: str | None = None,
+) -> dict[str, Any]:
+    """PROPOSED → REJECTED；只有 human/presenter。拒绝后不产生 token、不能 preflight。"""
+    _require_actor(actor_role, allowed=APPROVER_ROLES)
+    proposal = load_proposal(kb_path, proposal_id)
+    status = load_status(kb_path, proposal_id)
+    if str(status.get("status") or STATUS_PROPOSED) != STATUS_PROPOSED:
+        raise ProposalStoreError("只有 PROPOSED 可 reject", "GRAPH_CURATION_APPROVAL_INVALID")
+    if not str(reason or "").strip():
+        raise ProposalStoreError("reject 必须给 reason", "GRAPH_CURATION_INPUT_INVALID")
+    updated = dict(status)
+    updated.update(
+        {
+            "status": STATUS_REJECTED,
+            "rejected_by": str(rejected_by or "presenter"),
+            "rejected_at": utc_now_iso(),
+            "reject_reason": str(reason),
+            "decision_id": str(decision_id or ""),
+            "next_step": None,
+        }
+    )
+    updated["history"] = _history_append(updated, "reject", str(rejected_by or "presenter"), {"reason": str(reason)})
+    _write_status(kb_path, proposal_id, updated)
+    return {
+        "status": "ok",
+        "proposal_id": proposal_id,
+        "proposal_sha256": proposal.get("proposal_sha256"),
+        "proposal_status": STATUS_REJECTED,
+    }
+
+
+def _policy_check(proposal: Mapping[str, Any], plan: Mapping[str, Any]) -> tuple[bool, str]:
+    """G8：禁止 graph.json / station/nav/presentation 作为 proposal 目标。"""
+    raw = canonical_json({"target": proposal.get("target"), "ops": plan.get("ops") or []}).lower()
+    if "graph.json" in raw:
+        return False, "proposal 目标包含 graph.json（禁止）"
+    if "presentation/" in raw or "presentation\\" in raw:
+        return False, "proposal 目标包含 presentation（禁止）"
+    for op in plan.get("ops") or []:
+        if not isinstance(op, Mapping):
+            continue
+        verb = str(op.get("op") or "")
+        if verb.startswith("graph_") or verb in {"apply", "preflight", "approve"}:
+            return False, f"proposal 含禁止 op：{verb}"
+    return True, "no graph.json/station-nav/presentation target"
+
+
+def preflight_proposal(
+    kb_path: str,
+    proposal_id: str,
+    *,
+    actor_role: str = "presenter",
+    service: Any = None,
+) -> dict[str, Any]:
+    """APPROVED → PREFLIGHT_OK：重跑 validate/preview + 可读 G1–G10；不 backup/apply。"""
+    _require_actor(actor_role, allowed=APPROVER_ROLES)
+    proposal = load_proposal(kb_path, proposal_id)
+    status = load_status(kb_path, proposal_id)
+    if str(status.get("status") or "") not in {STATUS_APPROVED, STATUS_PREFLIGHT_OK}:
+        raise ProposalStoreError("proposal 未 APPROVED，不能 preflight", "GRAPH_CURATION_APPROVAL_REQUIRED")
+    approval = _approval_from_status(status)
+    from memoria.services.agent.approvals import ApprovalTokenError, validate_approval_token
+
+    try:
+        validate_approval_token(approval, proposal)
+    except ApprovalTokenError as exc:
+        raise ProposalStoreError(exc.message, exc.code) from exc
+    if status.get("approval_used"):
+        raise ProposalStoreError("approval 已被使用（一次性 token）", "GRAPH_CURATION_APPROVAL_INVALID")
+    expected = str(proposal.get("expected_edition") or "")
+    current = compute_expected_edition(kb_path)
+    if expected != current:
+        raise ProposalStoreError("expected_edition 与当前事实 edition 不一致", "GRAPH_EDITION_STALE")
+
+    plan = proposal.get("plan")
+    if not isinstance(plan, Mapping):
+        raise ProposalStoreError("proposal 缺 plan", "GRAPH_CURATION_INPUT_INVALID")
+    # G8 先做静态策略检查（不读盘）。
+    policy_ok, policy_detail = _policy_check(proposal, plan)
+    if not policy_ok:
+        raise ProposalStoreError(policy_detail, "GRAPH_CURATION_TARGET_INVALID")
+
+    from memoria.services.agent.plan import preflight_plan
+    from memoria.services.agent.tools.kb import kb_read_only
+
+    with kb_read_only(kb_path):
+        recomputed = preflight_plan(kb_path, plan, service=service)
+    if recomputed.get("status") != "ok":
+        checked = recomputed.get("checked") or {}
+        raise ProposalStoreError(
+            "preflight validate/preview 失败: "
+            + "; ".join(str(row.get("message") or row.get("code")) for row in (checked.get("errors") or [])),
+            "GRAPH_CURATION_INPUT_INVALID",
+        )
+    new_diff = _canonical_diff(recomputed["preview"])
+    if new_diff.get("sha256") != proposal.get("canonical_diff_sha256"):
+        raise ProposalStoreError("preflight canonical diff 与 proposal 不一致（proposal/事实已变）", "GRAPH_CURATION_CONFLICT")
+    if (recomputed["preview"].get("base_versions") or {}) != ((proposal.get("preview") or {}).get("base_versions") or {}):
+        raise ProposalStoreError("preflight base_versions 与 proposal 不一致", "GRAPH_EDITION_STALE")
+
+    gates = [
+        {"gate": "G1", "result": "ok", "detail": "proposal hash/immutable"},
+        {"gate": "G2", "result": "ok", "detail": f"approval_id={approval.get('approval_id')}"},
+        {"gate": "G3", "result": "ok", "detail": "expected_edition == current; base_versions match"},
+        {"gate": "G4", "result": "reserved", "detail": "writer role preflight gate reserved (WP4)"},
+        {"gate": "G5", "result": "reserved", "detail": "writer lock reserved (WP4)"},
+        {"gate": "G6", "result": "reserved", "detail": "backup not performed in preflight"},
+        {"gate": "G7", "result": "ok", "detail": "validate/preview/canonical diff match"},
+        {"gate": "G8", "result": "ok", "detail": policy_detail},
+        {"gate": "G9", "result": "reserved", "detail": "audit sink reserved (WP4)"},
+        {"gate": "G10", "result": "reserved", "detail": "recovery check reserved (WP4)"},
+    ]
+    report = {
+        "status": "ok",
+        "proposal_id": proposal_id,
+        "proposal_sha256": proposal.get("proposal_sha256"),
+        "approval_id": approval.get("approval_id"),
+        "expected_edition": expected,
+        "checked_at": utc_now_iso(),
+        "gates": gates,
+        "diff_sha256": new_diff.get("sha256"),
+        "preview_files": [row.get("file") for row in (recomputed["preview"].get("files") or [])],
+        "backup_performed": False,
+        "apply_performed": False,
+    }
+    updated = dict(status)
+    updated.update(
+        {
+            "status": STATUS_PREFLIGHT_OK,
+            "preflight": report,
+            "preflight_at": report["checked_at"],
+            "next_step": "writer_apply_required",
+        }
+    )
+    updated["history"] = _history_append(updated, "preflight", str(actor_role), {"approval_id": approval.get("approval_id")})
+    _write_status(kb_path, proposal_id, updated)
+    return report
+
+
+def consume_approval(kb_path: str, proposal_id: str, *, actor_role: str = WRITER_ROLE) -> dict[str, Any]:
+    """一次性消费 approval；WP3 只提供接口，WP4 apply 前调用。重复消费拒绝。"""
+    if str(actor_role or "").strip().lower() != WRITER_ROLE:
+        raise ProposalStoreError("只有 writer 可消费 approval", "GRAPH_WRITE_FORBIDDEN")
+    proposal = load_proposal(kb_path, proposal_id)
+    status = load_status(kb_path, proposal_id)
+    if str(status.get("status") or "") != STATUS_PREFLIGHT_OK:
+        raise ProposalStoreError("proposal 未 PREFLIGHT_OK，不能消费 approval", "GRAPH_CURATION_APPROVAL_REQUIRED")
+    if status.get("approval_used"):
+        raise ProposalStoreError("approval 已被使用（一次性 token）", "GRAPH_CURATION_APPROVAL_INVALID")
+    approval = _approval_from_status(status)
+    from memoria.services.agent.approvals import ApprovalTokenError, validate_approval_token
+
+    try:
+        validate_approval_token(approval, proposal)
+    except ApprovalTokenError as exc:
+        raise ProposalStoreError(exc.message, exc.code) from exc
+    updated = dict(status)
+    updated["approval_used"] = True
+    updated["approval_used_at"] = utc_now_iso()
+    updated["history"] = _history_append(updated, "consume_approval", WRITER_ROLE, {"approval_id": approval.get("approval_id")})
+    _write_status(kb_path, proposal_id, updated)
+    return {"status": "ok", "proposal_id": proposal_id, "approval_id": approval.get("approval_id"), "used": True}
+
+
+def list_proposals(kb_path: str, *, status_filter: str | None = None) -> list[dict[str, Any]]:
+    """列出 proposal 摘要（不返回 token signature）；可选状态过滤。"""
+    root = _kb_root(kb_path) / PROPOSAL_STORE_REL
+    if not root.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for folder in sorted(root.iterdir(), key=lambda p: p.name):
+        if not folder.is_dir() or folder.name.startswith("."):
+            continue
+        try:
+            proposal = load_proposal(kb_path, folder.name)
+            status = load_status(kb_path, folder.name)
+        except ProposalStoreError as exc:
+            out.append({"proposal_id": folder.name, "status": "ERROR", "error": exc.message})
+            continue
+        current = str(status.get("status") or STATUS_PROPOSED)
+        if status_filter and current != status_filter:
+            continue
+        approval = status.get("approval") if isinstance(status.get("approval"), Mapping) else {}
+        out.append(
+            {
+                "proposal_id": folder.name,
+                "status": current,
+                "proposal_sha256": proposal.get("proposal_sha256"),
+                "expected_edition": proposal.get("expected_edition"),
+                "created_at": proposal.get("created_at"),
+                "session_id": proposal.get("session_id"),
+                "rationale": proposal.get("rationale"),
+                "risk": proposal.get("risk"),
+                "diff_sha256": proposal.get("canonical_diff_sha256"),
+                "approval_id": approval.get("approval_id") if isinstance(approval, Mapping) else None,
+                "approved_by": status.get("approved_by"),
+                "approval_used": bool(status.get("approval_used")),
+                "preflight_ok": current == STATUS_PREFLIGHT_OK,
+                "next_step": status.get("next_step"),
+            }
+        )
+    return out

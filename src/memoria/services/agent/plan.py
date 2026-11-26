@@ -1526,3 +1526,31 @@ def resolve_target(kb_path: str, target: str) -> dict:
         "match": resolved.get("match"),
         "candidates": _as_list(resolved.get("candidates")),
     }
+
+
+def preflight_plan(kb_path: str, plan: Any, *, service: Any = None) -> dict:
+    """WP3 preflight 的**只读重算**：validate + preview，不写任何事实源。
+
+    这是 A10-1/A10-4 中 proposal 已批准后的重新校验入口；调用方负责比较
+    proposal 存储的 plan/diff/base_versions、expected_edition、approval token。
+    本函数不读/不验 approval（审批在 proposals.py），也不备份/apply。
+    """
+    checked = validate_plan(kb_path, plan, service=service)
+    if checked.get("status") != "ok":
+        return {"status": "error", "stage": "validate", "checked": checked, "previewed": False}
+    preview = preview_plan(kb_path, plan, service=service)
+    if preview.get("status") != "ok" or not preview.get("previewed"):
+        return {
+            "status": "error",
+            "stage": "preview",
+            "checked": checked,
+            "preview": preview,
+            "previewed": False,
+        }
+    return {
+        "status": "ok",
+        "stage": "preview",
+        "checked": checked,
+        "preview": preview,
+        "previewed": True,
+    }
