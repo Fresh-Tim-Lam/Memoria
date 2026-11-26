@@ -123,6 +123,7 @@
 3. **原子写 + 写后索引失效**：md 走 tmp+replace（document.py:317-393）；yaml/json 走 `atomic_write_yaml` / `_atomic_write_json`（带 `.bak`）；KP 写入后索引失效（kp_index.py:153-159）。
 4. **外部 agent 的会话/日志属"过程数据（可删）"，不是知识事实源**（deepseek-harness-integration.md:87、114、268）。
 5. ⚠️ **口径不一致（须知情）**：`AGENTS.md §1` 按"产品状态＝各知识库 `.memoria/**`"归类；kb-agent.md:70 说三源是 md+sidecars+review；deepseek-harness-integration.md:87 说"知识库事实源 = sidecars + manifest + pending"。**代码事实**：sidecar＝KP 权威、manifest＝磁盘快照、pending＝提议队列、review＝学习状态，四者性质不同，任何单一列表都会以偏概全。
+6. **图谱-agent 写路径（S10）**：2026-11-26 起有独立的写路径契约与**能力门**（默认关闭）；外部 agent 仍**不得直写**任何事实源，只能 `propose_write`；详见 **§2.22**。
 
 ### 2.11 前端桥 `js/bridge.js`
 
@@ -543,5 +544,46 @@ python scripts\benchmark\usage\report_usage.py --kb <知识库> [--label <标签
 - **模型面只有一把**：`read_resource`（工具面成员，`read_only=True` ⇒ 免审批）。后端落点 `presentation/api/ui.py::agent_attach_resource`（RPC，接收拖入）+ `services/agent/resources.py::extract_text`（抽取文本）；抽取是**按需**的 —— 模型不读就不解析，避免大 PDF 拖慢首字。
 - **只支持图片以外的这四类**：其余扩展名一律可见报错（**不再**静默回退成"只支持图片"红框）。
 - **历史（务必看，防再犯）**：该功能自 10-19 起**从未工作** —— 后端三条（`agent_attach_resource` / `read_resource` / `extract_text`）早已交付，但前端接线块被追加在 IIFE **门面 `return {` 之后** ⇒ `const`/赋值是语句、**永不执行**（只有 `function` 声明会 hoist，恰好把问题掩盖成"看起来在"）；且 6 条 helper 引用死区 `const` ⇒ **TDZ 潜伏崩溃**。0.4.7 的修法是**纯搬运**（整块前移到 `return` 之前）+ 订正落点约定注释。**约定腐化史**：`2f9a88f9` 起 11 个 commit/19 个块都遵守正确写法 → `1fe97fa7`(10-19) 首次写成「`})();` 之前」变体 → 该块出生即死 → 后续 3 个 commit 原样保留。⇒ **新增 IIFE 内模块时，接线块必须写在门面 `return` 之前**。
+
+### 2.22 图谱-agent 写路径（S10）契约、能力门与目录红线（2026-11-26 登记；MVP HOLD）
+
+> 正式条款：`docs/design/multilevel-graph/S10-ADDENDUM-1.md`（写路径七项）、`S6-ADDENDUM-6.md`（错误码）、`S5-ADDENDUM-1.md`（祖先复用）。本节只给**集成方/agent 需要知道的最小面**。
+
+**1) 谁做什么（不可越权）**
+
+| 角色 | 能做什么 | 不能做什么 |
+|---|---|---|
+| **agent** | 只 `propose_write`（返回 plan/evidence/diff/`expected_edition`/影响面），**plan-only、不落盘** | 无 apply/undo/approve 权限；直调一律 `GRAPH_WRITE_FORBIDDEN` |
+| **人** | 查看 diff/risk/rollback 后**逐条批准**（产生 `approval_id`）、拒绝、请求 undo | 不能跳过 approval 让 writer 直接写 |
+| **产品 curation writer** | **唯一**执行 `preflight → backup → atomic apply → verify → audit`，以及 undo/redo | 不得改 proposal 内容；不得先 apply 后 backup |
+
+- **链路顺序是规范性的**：`propose_write → 人确认 → preflight → backup → atomic apply → verify → audit`（undo/redo 事后）。
+- **backup 必须先于 apply**（人裁 2026-11-26 修正：先 apply 后 backup 会使 undo 无可复原的 BEFORE）。
+- **任一门禁失败 ⇒ 零写入**（KB 不变）；失败必须可见（带 `audit_id` 与 `GRAPH_CURATION_*` 码），**不得静默 no-op**。
+
+**2) 能力门（≠ 写权限）**
+
+- 设置弹窗已有「**能力**」页签与 **`kb-write`** 开关（见 `01-shell-and-layout.md` §本轮实测）：磁盘载体 `<kb>/.memoria/agent/capabilities.json`（`{"v":1,"enabled":…}`），关闭时 `validate_plan` 报 **`capability_disabled`**。
+- **开关打开 ≠ 可以写**：还必须有人确认、backup、audit、CAS 通过；**开关关闭 ⇒ 写路径完全不可用**（这是第一道物理门）。
+- **MVP 阶段 `kb-write` 保持关闭**；写路径先在**隔离 KB** 验收，**live KB 仍 HOLD**（`dec-20261126-write-path-core`：backup/undo/audit 三件套齐全前不解除 HOLD）；0.5 不含 S10（S10-12）。
+
+**3) 目录红线（agent/写路径相关）**
+
+| 路径 | 谁写 | agent 可否读 | 说明 |
+|---|---|---|---|
+| `<kb>/*.md`、`<kb>/.memoria/sidecars/**`、`<kb>/.memoria/manifest.yaml` | **仅产品 writer**（人确认后） | 读（经只读工具） | **事实源**；agent **永不直写** |
+| `<kb>/.memoria/agent/proposals/graph/**` | writer（agent 提案经 writer 落盘） | 读自己的提案 | **过程数据**（可删、非事实源）；不可变；修订=新 `proposal_id` + `supersedes` |
+| `<kb>/.memoria/agent/audit/graph/curation/**` | writer | 读 | **append-only、不 GC**；不得删改；不含正文/PII/密钥 |
+| `<kb>/.memoria/build/**`、`<kb>/.memoria/cache/**` | 仅构建/采集器重建 | 读（不当事实） | **可再生缓存**；写路径**只失效重建、不得编辑**（严禁当事实源） |
+| `<backup_root>/<txid>/**`（KB **之外**，产品配置） | writer | 读 | BEFORE 全量快照 + `BEFORE-manifest.json` + `journal.json` + `AFTER-manifest.json`；**必须物理隔离于 KB** |
+| VM / `presentation` / 导航栈 | 前端/呈现层 | 读 | **永不含写路径状态**（no proposal/approval/pending 标记）；`station`/`nav` **不得**由写路径持久化 |
+
+**4) 常见误解（防再犯）**
+
+1. 「能力开关已开」⇒ 误以为可以写：**错**，还需人确认 + backup + audit（§2）。
+2. 「approval 生成过」⇒ 误以为可重复用：**错**，approval **一次性**、绑定 proposal hash + edition，**不可跨 edition**。
+3. 「apply 失败但写了一部分」⇒ **不存在**：失败即零写入；staging 不得当 live。
+4. 「备份放 KB 里更省事」⇒ **错**：备份必须与事实物理隔离（同盘同库损坏会同时毁掉两端）。
+5. 「祖先复用 = 不导航」⇒ **错**：复用仍是导航动作，必须 focus 并保留小窗/返回入口（见 `S5-ADDENDUM-1.md`）。
 
 
