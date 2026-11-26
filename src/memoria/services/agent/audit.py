@@ -99,3 +99,160 @@ EVENT_EXEC_RUN = "exec/run"
 EVENT_REVIEW_WRITE = "review/write"
 
 
+# ── WP5：S10 curation 写路径的 append-only hash-chain audit（与上面的会话审计分开）────
+# 位置：<kb>/.memoria/agent/audit/graph/curation/events.jsonl（过程数据，非事实源）。
+# 主链只追加；每条绑定 prev_event_sha/event_sha；断链/篡改 fail-closed。
+CURATION_AUDIT_SCHEMA = "curation-audit/v1"
+CURATION_AUDIT_SUBDIR = "curation"
+CURATION_AUDIT_EVENTS = (
+    "PROPOSAL_CREATED",
+    "APPROVED",
+    "REJECTED",
+    "PREFLIGHT_OK",
+    "BACKUP_OK",
+    "APPLY_STARTED",
+    "APPLIED",
+    "VERIFIED",
+    "FAILED",
+    "UNDO",
+    "ROLLBACK",
+    "UNDONE",
+)
+
+_CURATION_AUDIT_LOCK = __import__("threading").Lock()
+
+
+class CurationAuditError(RuntimeError):
+    """audit 写入/链校验失败；调用方必须 fail-closed（apply 失败并回滚）。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.code = "GRAPH_CURATION_AUDIT_FAILED"
+        self.message = message
+
+
+def _curation_canonical(payload: Mapping[str, Any]) -> bytes:
+    import json
+
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _curation_sha(payload: Mapping[str, Any]) -> str:
+    import hashlib
+
+    return hashlib.sha256(_curation_canonical(payload)).hexdigest()
+
+
+def curation_audit_path(kb_path: str) -> Any:
+    from pathlib import Path
+
+    return Path(kb_path) / ".memoria" / "agent" / "audit" / "graph" / CURATION_AUDIT_SUBDIR / "events.jsonl"
+
+
+def _curation_now() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def read_curation_events(kb_path: str) -> list[dict[str, Any]]:
+    """只读读取并校验 hash chain；断链/篡改抛 CurationAuditError（不修复）。"""
+    import json
+
+    path = curation_audit_path(kb_path)
+    if not path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    prev = ""
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            for lineno, line in enumerate(handle, 1):
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise CurationAuditError(f"audit 第 {lineno} 行不是对象")
+                declared = str(row.get("event_sha") or "")
+                body = {k: v for k, v in row.items() if k != "event_sha"}
+                actual = _curation_sha(body)
+                if declared != actual:
+                    raise CurationAuditError(f"audit 第 {lineno} 行 hash 不匹配（篡改/半包）")
+                if int(row.get("seq") or 0) != len(rows) + 1:
+                    raise CurationAuditError(f"audit 第 {lineno} 行 seq 不连续")
+                if str(row.get("prev_event_sha") or "") != prev:
+                    raise CurationAuditError(f"audit 第 {lineno} 行 prev 断链")
+                rows.append(row)
+                prev = declared
+    except CurationAuditError:
+        raise
+    except (OSError, ValueError, TypeError) as exc:
+        raise CurationAuditError(f"读取 audit 失败：{exc}") from exc
+    return rows
+
+
+def verify_curation_chain(kb_path: str) -> dict[str, Any]:
+    rows = read_curation_events(kb_path)
+    return {"status": "ok", "event_count": len(rows), "head_event_sha": (rows[-1]["event_sha"] if rows else None)}
+
+
+def append_curation_event(
+    kb_path: str,
+    event_type: str,
+    *,
+    actor: str,
+    txid: str | None = None,
+    proposal_id: str | None = None,
+    proposal_sha256: str | None = None,
+    approval_id: str | None = None,
+    decision_id: str | None = None,
+    edition_before: str | None = None,
+    edition_after: str | None = None,
+    files: Any = None,
+    details: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """追加一条 curation 审计；任何失败抛 `CurationAuditError`（fail-closed）。
+
+    `files` 只存路径 + before/after sha，不存正文/PII。调用方在 apply 过程中必须把
+    audit 失败当成 apply 失败并回滚（不得“写成功但审计失败”）。
+    """
+    import json
+    import os
+
+    name = str(event_type or "").strip()
+    if name not in CURATION_AUDIT_EVENTS:
+        raise CurationAuditError(f"未知 curation 事件类型：{name}")
+    path = curation_audit_path(kb_path)
+    with _CURATION_AUDIT_LOCK:
+        rows = read_curation_events(kb_path)
+        prev = rows[-1]["event_sha"] if rows else ""
+        row: dict[str, Any] = {
+            "schema": CURATION_AUDIT_SCHEMA,
+            "seq": len(rows) + 1,
+            "event": name,
+            "at": _curation_now(),
+            "actor": str(actor or ""),
+            "txid": str(txid or ""),
+            "proposal_id": str(proposal_id or ""),
+            "proposal_sha256": str(proposal_sha256 or ""),
+            "approval_id": str(approval_id or ""),
+            "decision_id": str(decision_id or ""),
+            "edition_before": str(edition_before or ""),
+            "edition_after": str(edition_after or ""),
+            "files": [dict(item) for item in (files or []) if isinstance(item, Mapping)],
+            "details": dict(details or {}),
+            "prev_event_sha": prev,
+        }
+        row["event_sha"] = _curation_sha(row)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+        except OSError as exc:
+            raise CurationAuditError(f"写 audit 失败：{exc}") from exc
+        # 写后立刻自检：半包/并发异常时 fail-closed，让 writer 回滚。
+        verify_curation_chain(kb_path)
+        return row
+
+

@@ -1975,6 +1975,25 @@ class UIAPI:
         except curation_writer.CurationWriterError as exc:
             return {"status": "error", "code": exc.code, "message": exc.message, "detail": exc.detail}
 
+    def agent_curation_audit(self, kb_path: str | None = None, limit: int = 1000) -> dict:
+        """只读 curation audit：返回 hash-chain 已验证的事件（不提供改写/删除）。"""
+        from memoria.services.agent.audit import CurationAuditError, read_curation_events, verify_curation_chain
+
+        kb = self._agent_kb(kb_path)
+        if kb is None:
+            return {"status": "error", "code": "no_kb", "message": "请先打开知识库"}
+        try:
+            verify = verify_curation_chain(kb)
+            events = read_curation_events(kb)
+        except CurationAuditError as exc:
+            return {"status": "error", "code": exc.code, "message": exc.message}
+        capped = events[-max(1, min(int(limit or 1000), 10000)):]
+        return {"status": "ok", "verified": True, **verify, "events": capped, "path": str(kb)}
+
+    # 兼容 audit 命名；语义与 agent_curation_audit 相同。
+    def agent_proposal_audit(self, kb_path: str | None = None, limit: int = 1000) -> dict:
+        return self.agent_curation_audit(kb_path, limit)
+
     # ── 版本更新（task-180；受「出网」开关控制，fail-open）─────────────────
 
     def get_update_state(self) -> dict:

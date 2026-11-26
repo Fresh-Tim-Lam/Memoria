@@ -451,6 +451,43 @@ def _same_proposal_intent(existing: Mapping[str, Any], incoming: Mapping[str, An
     return canonical_json(core(existing)) == canonical_json(core(incoming))
 
 
+def _curation_audit(
+    kb_path: str,
+    event: str,
+    *,
+    actor: str,
+    proposal: Mapping[str, Any],
+    status: Mapping[str, Any] | None = None,
+    edition_after: str | None = None,
+    details: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """append-only audit; 失败转结构化错误（调用方按 fail-closed 处理）。"""
+    from memoria.services.agent.audit import CurationAuditError, append_curation_event
+
+    approval = (status or {}).get("approval") if isinstance((status or {}).get("approval"), Mapping) else {}
+    try:
+        return append_curation_event(
+            kb_path,
+            event,
+            actor=actor,
+            txid=str((status or {}).get("txid") or ""),
+            proposal_id=str(proposal.get("proposal_id") or ""),
+            proposal_sha256=str(proposal.get("proposal_sha256") or ""),
+            approval_id=str((approval or {}).get("approval_id") or ""),
+            decision_id=str((approval or {}).get("decision_id") or (status or {}).get("decision_id") or ""),
+            edition_before=str(proposal.get("expected_edition") or ""),
+            edition_after=str(edition_after or ""),
+            files=[
+                {"path": str(row.get("file") or "")}
+                for row in ((proposal.get("diff") or {}).get("files") or [])
+                if isinstance(row, Mapping)
+            ],
+            details=details,
+        )
+    except CurationAuditError as exc:
+        raise ProposalStoreError(exc.message, exc.code) from exc
+
+
 def save_proposal(
     kb_path: str,
     proposal: Mapping[str, Any],
@@ -487,6 +524,14 @@ def save_proposal(
         raise ProposalStoreError("proposal 超过 max_bytes 限制")
     _atomic_write_json(path, payload)
     _atomic_write_json(status_path, _status_payload(payload))
+    _curation_audit(
+        kb_path,
+        "PROPOSAL_CREATED",
+        actor=str(payload.get("origin") or "agent"),
+        proposal=payload,
+        status=_status_payload(payload),
+        details={"source": "propose_write"},
+    )
     return {
         "proposal_id": proposal_id,
         "path": str(path),
@@ -604,6 +649,14 @@ def approve_proposal(
     )
     updated["history"] = _history_append(updated, "approve", token.approved_by, {"approval_id": token.approval_id})
     _write_status(kb_path, proposal_id, updated)
+    _curation_audit(
+        kb_path,
+        "APPROVED",
+        actor=str(actor_role),
+        proposal=proposal,
+        status=updated,
+        details={"approved_by": token.approved_by, "decision_id": token.decision_id},
+    )
     return {
         "status": "ok",
         "proposal_id": proposal_id,
@@ -644,6 +697,14 @@ def reject_proposal(
     )
     updated["history"] = _history_append(updated, "reject", str(rejected_by or "presenter"), {"reason": str(reason)})
     _write_status(kb_path, proposal_id, updated)
+    _curation_audit(
+        kb_path,
+        "REJECTED",
+        actor=str(actor_role),
+        proposal=proposal,
+        status=updated,
+        details={"rejected_by": str(rejected_by or "presenter"), "reason": str(reason)},
+    )
     return {
         "status": "ok",
         "proposal_id": proposal_id,
@@ -757,6 +818,15 @@ def preflight_proposal(
     )
     updated["history"] = _history_append(updated, "preflight", str(actor_role), {"approval_id": approval.get("approval_id")})
     _write_status(kb_path, proposal_id, updated)
+    _curation_audit(
+        kb_path,
+        "PREFLIGHT_OK",
+        actor=str(actor_role),
+        proposal=proposal,
+        status=updated,
+        edition_after=expected,
+        details={"gates": gates, "diff_sha256": new_diff.get("sha256")},
+    )
     return report
 
 

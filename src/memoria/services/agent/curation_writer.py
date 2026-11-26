@@ -54,6 +54,40 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _chain_audit(
+    kb_path: str,
+    event: str,
+    proposal: Mapping[str, Any],
+    status: Mapping[str, Any],
+    *,
+    txid: str,
+    edition_after: str | None = None,
+    files: Any = None,
+    details: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """写主 audit hash chain；失败必须让 writer fail-closed/回滚。"""
+    from memoria.services.agent.audit import CurationAuditError, append_curation_event
+
+    approval = status.get("approval") if isinstance(status.get("approval"), Mapping) else {}
+    try:
+        return append_curation_event(
+            kb_path,
+            event,
+            actor=WRITER_ROLE,
+            txid=txid,
+            proposal_id=str(proposal.get("proposal_id") or ""),
+            proposal_sha256=str(proposal.get("proposal_sha256") or ""),
+            approval_id=str((approval or {}).get("approval_id") or ""),
+            decision_id=str((approval or {}).get("decision_id") or status.get("decision_id") or ""),
+            edition_before=str(proposal.get("expected_edition") or ""),
+            edition_after=str(edition_after or ""),
+            files=files,
+            details=details,
+        )
+    except CurationAuditError as exc:
+        raise CurationWriterError(exc.code, exc.message) from exc
+
+
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -189,12 +223,29 @@ def _restore_protected(staging: Path, before: Path) -> None:
         elif dst.exists():
             shutil.rmtree(dst)
     for name in _PROTECTED_NAMES:
+        # graph.json 可以位于 build/ 之外；BEFORE 有的必须原样放回，BEFORE 没有的才删。
         for src in before.rglob(name):
             dst = staging / src.relative_to(before)
-            if dst.exists():
-                dst.unlink()
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
         for dst in list(staging.rglob(name)):
-            dst.unlink()
+            if not (before / dst.relative_to(staging)).is_file():
+                dst.unlink()
+
+
+def _audit_dir(kb: Path) -> Path:
+    return kb / ".memoria" / "agent" / "audit"
+
+
+def _sync_audit(staging: Path, live: Path) -> None:
+    """audit 是本次事务的**追加**记录，不能因 staging restore 丢掉已写的 BACKUP_OK/APPLY_STARTED。"""
+    src = _audit_dir(live)
+    dst = _audit_dir(staging)
+    if not src.exists():
+        return
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst, symlinks=True)
 
 
 def _prepare_staging(kb_path: str, txid: str) -> tuple[Path, Path]:
@@ -270,6 +321,7 @@ def _stage_apply(
             "applied": applied,
         }
         validate_report = _verify_staging(staging, backup["before"])
+        _sync_audit(staging, Path(os.path.abspath(kb_path)))
         _audit(Path(backup["dir"]), "STAGING_APPLIED", {"txid": txid, "files": result.get("files") or []})
         return staging, tmp, {"apply": result, "validate": validate_report}
     except Exception:
@@ -377,10 +429,23 @@ def apply_approved_proposal(
     txid = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + str(secrets.randbelow(1000000)).zfill(6)
     backup = _create_backup(kb_path, proposal, status, root, txid=txid)
     _audit(Path(backup["dir"]), "APPLY_STARTED", {"txid": txid, "proposal_id": proposal_id})
+    _chain_audit(
+        kb_path,
+        "BACKUP_OK",
+        proposal,
+        status,
+        txid=txid,
+        files=[
+            {"path": row.get("path"), "before_sha256": row.get("sha256")}
+            for row in (backup.get("manifest") or {}).get("files") or []
+        ],
+        details={"backup_dir": str(backup["dir"]), "file_count": len((backup.get("manifest") or {}).get("files") or [])},
+    )
     staging: Path | None = None
     tmp: Path | None = None
     old: Path | None = None
     try:
+        _chain_audit(kb_path, "APPLY_STARTED", proposal, status, txid=txid)
         staging, tmp, staging_result = _stage_apply(kb_path, plan, proposal, backup, txid)
         # 切换前最后 CAS：期间 live 被改过 ⇒ 不 swap。
         if expected != proposals.compute_expected_edition(kb_path):
@@ -390,6 +455,24 @@ def apply_approved_proposal(
         staging = None
         facts = _verify_live_facts(live, txid)
         _audit(Path(backup["dir"]), "APPLIED", {"txid": txid, "files": facts["fact_files"]})
+        after_rows = {row["path"]: row["sha256"] for row in _file_rows(live)}
+        _chain_audit(
+            kb_path,
+            "APPLIED",
+            proposal,
+            status,
+            txid=txid,
+            edition_after=proposals.compute_expected_edition(kb_path),
+            files=[
+                {
+                    "path": row.get("path"),
+                    "before_sha256": row.get("sha256"),
+                    "after_sha256": after_rows.get(str(row.get("path"))),
+                }
+                for row in (backup.get("manifest") or {}).get("files") or []
+            ],
+            details={"fact_files": facts["fact_files"]},
+        )
         # 一次性 approval 消费：只在成功后标记；失败则仍保留 PREFLIGHT_OK 可重新走。
         proposals.consume_approval(kb_path, proposal_id, actor_role=WRITER_ROLE)
         edition_after = proposals.compute_expected_edition(kb_path)
@@ -397,6 +480,16 @@ def apply_approved_proposal(
             kb_path, proposal_id, txid=txid, backup_dir=str(backup["dir"]), edition_after=edition_after
         )
         _audit(Path(backup["dir"]), "VERIFIED", {"txid": txid, "edition_after": edition_after})
+        _chain_audit(
+            kb_path,
+            "VERIFIED",
+            proposal,
+            status,
+            txid=txid,
+            edition_after=edition_after,
+            files=[{"path": path} for path in facts["fact_files"]],
+            details={"validated": True},
+        )
         if old is not None:
             shutil.rmtree(old, ignore_errors=True)
             old = None
@@ -435,11 +528,23 @@ def apply_approved_proposal(
                 _restore_backup_to_live(live, backup, txid)
         except Exception as restore_exc:  # noqa: BLE001
             _audit(Path(backup["dir"]), "ROLLBACK_FAILED", {"txid": txid, "error": str(restore_exc)})
+            try:
+                _chain_audit(
+                    kb_path, "ROLLBACK", proposal, status, txid=txid,
+                    details={"restored": False, "error": str(restore_exc)},
+                )
+            except Exception:  # noqa: BLE001 —— audit 本身失败时仍按 rollback 失败返回
+                pass
             raise CurationWriterError(
                 "GRAPH_CURATION_ROLLBACK_FAILED", f"apply 失败且回滚失败：{restore_exc}"
             ) from exc
         code = exc.code if isinstance(exc, CurationWriterError) else "GRAPH_CURATION_APPLY_FAILED"
         _audit(Path(backup["dir"]), "APPLY_FAILED", {"txid": txid, "code": code, "error": str(exc)})
+        try:
+            _chain_audit(kb_path, "ROLLBACK", proposal, status, txid=txid, details={"restored": True, "reason": str(exc)})
+            _chain_audit(kb_path, "FAILED", proposal, status, txid=txid, details={"code": code, "error": str(exc)})
+        except Exception:  # noqa: BLE001 —— audit 失败不得掩盖原始失败
+            pass
         raise CurationWriterError(code, str(exc), detail={"backup_dir": str(backup["dir"])}) from exc
 
 
@@ -461,20 +566,51 @@ def undo_transaction(
         raise CurationWriterError("GRAPH_CURATION_ROLLBACK_FAILED", f"找不到 undo 备份：{txdir}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     proposal = json.loads(proposal_path.read_text(encoding="utf-8"))
+    approval_path = txdir / "approval.json"
+    approval = json.loads(approval_path.read_text(encoding="utf-8")) if approval_path.is_file() else {}
+    status_for_audit = {"approval": approval if isinstance(approval, Mapping) else {}, "txid": txid}
     live = Path(os.path.abspath(kb_path))
-    _audit(txdir, "UNDO_STARTED", {"txid": txid})
+    # undo 会整体恢复 BEFORE（含 apply 前的审计目录），先把当前含 APPLIED/VERIFIED 的
+    # audit 目录暂存；恢复成功且 manifest 校验后再放回，保证事件链不因 undo 丢事件。
+    audit_stash = Path(tempfile.mkdtemp(prefix=f".curation-audit-undo-{txid}-", dir=str(live.parent))) / "audit"
     try:
+        if _audit_dir(live).exists():
+            _copy_tree(_audit_dir(live), audit_stash)
+        _audit(txdir, "UNDO_STARTED", {"txid": txid})
         _restore_backup_to_live(live, {"before": txdir / "BEFORE"}, txid)
         _verify_manifest(live, manifest)
+        if audit_stash.exists():
+            if _audit_dir(live).exists():
+                shutil.rmtree(_audit_dir(live))
+            _copy_tree(audit_stash, _audit_dir(live))
+        _chain_audit(
+            kb_path,
+            "UNDO",
+            proposal,
+            status_for_audit,
+            txid=txid,
+            details={"backup_dir": str(txdir)},
+        )
     except CurationWriterError as exc:
         _audit(txdir, "ROLLBACK_FAILED", {"txid": txid, "error": exc.message})
         raise
     except Exception as exc:  # noqa: BLE001
         _audit(txdir, "ROLLBACK_FAILED", {"txid": txid, "error": str(exc)})
         raise CurationWriterError("GRAPH_CURATION_ROLLBACK_FAILED", f"undo 失败：{exc}") from exc
+    finally:
+        shutil.rmtree(audit_stash.parent, ignore_errors=True)
     edition_after = proposals.compute_expected_edition(kb_path)
     proposals.mark_undone(kb_path, str(proposal.get("proposal_id") or ""), txid=txid, edition_after=edition_after)
     _audit(txdir, "UNDONE", {"txid": txid, "edition_after": edition_after})
+    _chain_audit(
+        kb_path,
+        "UNDONE",
+        proposal,
+        status_for_audit,
+        txid=txid,
+        edition_after=edition_after,
+        details={"backup_dir": str(txdir), "verified": True},
+    )
     return {
         "status": "ok",
         "txid": txid,
