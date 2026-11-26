@@ -216,7 +216,7 @@ def test_reference_edge_and_presentation_subgraph_do_not_navigate() -> None:
     # reference 不再导航；无权威入口 blocked，且 blocked 不进栈
     assert 'destination: "reference_component"' not in src
     assert 'reason: "no_authoritative_entry"' in src
-    assert 'if (destination.destination === "blocked") return false;' in src
+    assert 'if (destination.route === "blocked") return false;' in src
 
 def test_structural_root_identity_and_authoritative_memberships() -> None:
     """rev59（checker-first）：LL/root 与 memberships 必须用结构事实，不用字符串/ presentation。
@@ -322,12 +322,12 @@ def test_backend_authority_fields_priority_and_conflict() -> None:
     src = _src()
     assert "function multilevelNodeAuthority(node)" in src
     auth = src[src.index("function multilevelNodeAuthority(node)"):]
-    auth = auth[:auth.index("function multilevelResolveDestination(")]
+    auth = auth[:auth.index("function multilevelResolveDestinationBase(")]
     assert 'Object.prototype.hasOwnProperty.call(node, "subgraph_ref")' in auth
     assert "hasAuthoritativeEntry" in auth
     assert '"member"' in src[src.index("function multilevelStationMemberships("):][:600]
-    resolver = src[src.index("function multilevelResolveDestination("):]
-    resolver = resolver[:resolver.index("function enterMultilevelNode(")]
+    resolver = src[src.index("function multilevelResolveDestinationBase("):]
+    resolver = resolver[:resolver.index("\n  /** 单一 resolver")]
     # 权威优先于 extend/presentation；null/object 分支齐全
     assert "authority.hasSubgraphField && authority.rawRef === null && !incomingEdge" in resolver
     assert 'reason: "subgraph_ref_none"' in resolver
@@ -411,3 +411,78 @@ def test_cluster_requires_authoritative_vm_members() -> None:
     assert "multilevelGroupAuthority(current, groupId)" in enter
     assert "!groupAuthority.hasVmMembers" in enter
     assert "group_station_no_authoritative_members" in enter
+
+# ---------------------------------------------------------------- station identity ancestor reuse
+def _route_src(src: str) -> str:
+    start = src.index("function multilevelResolveStationRoute(")
+    block = src[start:]
+    return block[:block.index("\n  /**", 10)]
+
+
+def test_ancestor_reuse_no_duplicate_station() -> None:
+    """I1：命中祖先 station_identity ⇒ 截断到祖先并 focus，不 push 第二份同标识站。"""
+    src = _src()
+    route = _route_src(src)
+    assert "reuse_ancestor" in route and "push" in route and "blocked" in route
+    reuse = src[src.index("function reuseMultilevelAncestor("):]
+    reuse = reuse[:reuse.index("\n  function enterMultilevelNode(", 10)]
+    assert "while (drill.stack.length - 1 > idx) drill.stack.pop();" in reuse
+    assert "drill.stack.push" not in reuse
+    assert "entry.focusNodeId = String(targetId);" in reuse
+    assert "if (destination.route === \"reuse_ancestor\")" in src
+    assert "return reuseMultilevelAncestor(targetId, destination.reuse_index);" in src
+
+
+def test_ancestor_reuse_still_navigates() -> None:
+    """I2：复用仍是导航动作：focus + 跳转小窗 + 返回入口保留。"""
+    src = _src()
+    reuse = src[src.index("function reuseMultilevelAncestor("):]
+    reuse = reuse[:reuse.index("\n  function enterMultilevelNode(", 10)]
+    assert "applyMultilevelView(entry);" in reuse
+    assert "mounted.renderer.setFocusNode?.(String(targetId));" in reuse
+    assert "mounted.renderer.selectNode?.(String(targetId));" in reuse
+    assert "openGraphEditorJumpPreview(String(targetId));" in reuse
+
+
+def test_ancestor_reuse_reason_code_not_blocked() -> None:
+    """I3：合法复用 reason_code=ancestor_reuse，不得报 blocked；blocked 只用于无权威。"""
+    src = _src()
+    route = _route_src(src)
+    assert 'reason_code: "ancestor_reuse"' in route
+    assert 'route: "blocked"' in route
+    assert 'reason_code: "no_authoritative_subgraph_entry"' in route
+
+
+def test_no_authority_blocked_with_reason() -> None:
+    """无 subgraph_ref/membership_ref 且无 extend ⇒ blocked + reason，不造空 leaf。"""
+    src = _src()
+    route = _route_src(src)
+    assert 'return { route: "blocked", reason_code: "no_authoritative_subgraph_entry" };' in route
+    assert "if (destination.route === \"blocked\") return false;" in src
+
+
+def test_identity_recompute_stable_and_parent_independent() -> None:
+    """I4：station_identity 只读四个权威字段，可复算，且不含 parent/节点 id/度数/presentation。"""
+    src = _src()
+    ident = src[src.index("function multilevelStationIdentity("):]
+    ident = ident[:ident.index("\n  /** 当前 frame")]
+    assert "levelId" in ident and "viewFamilyId" in ident and "dimensionId" in ident and "focusRef" in ident
+    assert "JSON.stringify" in ident and "_multilevelSha256Hex(canonical)" in ident
+    for forbidden in ("parent", "station_id", "degree", "presentation", "cluster_key", "run_id", "nodeId", "node.id"):
+        assert forbidden not in ident, forbidden
+    # 身份不持久化：不写 localStorage/sessionStorage/VM
+    assert "stationIdentity" in src
+    assert "localStorage.setItem" not in src[src.index("stationIdentity"):][:8000]
+    # 不同 parent 达同一逻辑站：identity 入参没有 parent，结果只由四元组决定
+    assert "parts.level_id" in src and "parts.view_family_id" in src
+    assert "parts.dimension_id" in src
+    assert "multilevelStationIdentity(" in src and "_multilevelSha256Hex" in src
+
+
+def test_reference_edge_never_produces_route() -> None:
+    """C-08/FE-N-9：reference 边永不产生 push/reuse 路由。"""
+    src = _src()
+    route = _route_src(src)
+    assert 'String(edge?.type || "") !== "extend"' not in route  # route 不按 reference 分支
+    assert "reference" not in route
+    assert 'destination: "reference_component"' not in src

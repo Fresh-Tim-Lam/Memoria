@@ -2046,7 +2046,7 @@ async function call(fn, ...args) {
       const rootTitle = g.hOverview
         ? T("graph.multilevel.drillRootCourse")
         : (chapter || g.vm.level_label || T("graph.multilevel.beta"));
-      g.drill.stack.push({
+      const rootEntry = {
         vm: g.vm,
         presentation: g.presentation,
         title: rootTitle,
@@ -2055,7 +2055,13 @@ async function call(fn, ...args) {
         snapshot: null,
         focusNodeId: renderer?._focusNodeId || null,
         originNodeId: null,
-      });
+      };
+      // rev64：root 站身份来自权威 frame focus（fallback: 当前 root focus），不持久化。
+      const rootFrameSpec = g.payload?.frame_spec || {};
+      multilevelSetStationIdentity(rootEntry, rootFrameSpec.focus
+        ? `frame:${String(rootFrameSpec.focus)}`
+        : `frame:${String(rootEntry.focusNodeId || "")}`);
+      g.drill.stack.push(rootEntry);
     }
     return g.drill;
   }
@@ -2689,6 +2695,147 @@ async function call(fn, ...args) {
     return null;
   }
 
+  /** 同步 SHA-256（station_identity 用；仅 Unicode 字符串输入）。 */
+  function _multilevelSha256Hex(input) {
+    const bytes = new TextEncoder().encode(String(input));
+    const K = [
+      0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+    let H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    const right = (v,n) => (v >>> n) | (v << (32-n));
+    const len = bytes.length; const bitLen = len*8;
+    const withPad = new Uint8Array((((len+9+63)>>6)<<6));
+    withPad.set(bytes); withPad[len]=0x80;
+    const dv = new DataView(withPad.buffer);
+    dv.setUint32(withPad.length-4, bitLen>>>0);
+    dv.setUint32(withPad.length-8, Math.floor(bitLen/0x100000000));
+    for (let off=0; off<withPad.length; off+=64) {
+      const w = new Array(64);
+      for (let i=0;i<16;i++) w[i]=dv.getUint32(off+i*4);
+      for (let i=16;i<64;i++) {
+        const s0 = right(w[i-15],7)^right(w[i-15],18)^(w[i-15]>>>3);
+        const s1 = right(w[i-2],17)^right(w[i-2],19)^(w[i-2]>>>10);
+        w[i]=(w[i-16]+s0+w[i-7]+s1)>>>0;
+      }
+      let [a,b,c,d,e,f,g,h] = H;
+      for (let i=0;i<64;i++) {
+        const S1=right(e,6)^right(e,11)^right(e,25); const ch=(e&f)^((~e)&g);
+        const t1=(h+S1+ch+K[i]+w[i])>>>0;
+        const S0=right(a,2)^right(a,13)^right(a,22); const maj=(a&b)^(a&c)^(b&c);
+        const t2=(S0+maj)>>>0;
+        h=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+      }
+      H=[ (H[0]+a)>>>0,(H[1]+b)>>>0,(H[2]+c)>>>0,(H[3]+d)>>>0,
+          (H[4]+e)>>>0,(H[5]+f)>>>0,(H[6]+g)>>>0,(H[7]+h)>>>0 ];
+    }
+    return H.map((v)=>v.toString(16).padStart(8,"0")).join("");
+  }
+
+  /**
+   * station_identity = sha256(canonical(level_id, view_family_id, dimension_id, focus_ref))。
+   * 唯一入参是这四个权威字段；不读节点 id/degree/presentation/cluster_key/run_id。
+   */
+  function multilevelStationIdentity(levelId, viewFamilyId, dimensionId, focusRef) {
+    const canonical = JSON.stringify([
+      String(levelId || ""), String(viewFamilyId || ""),
+      String(dimensionId || ""), String(focusRef || ""),
+    ]);
+    return _multilevelSha256Hex(canonical);
+  }
+
+  /** 当前 frame 的权威 level/family/dimension（优先 payload.frame_spec，其次当前 VM）。 */
+  function multilevelStationFrameParts(entry) {
+    const payload = state.graphMultilevel?.payload || {};
+    const spec = payload.frame_spec || {};
+    return {
+      level_id: String(spec.level || entry?.vm?.level_id || "LL"),
+      view_family_id: String(spec.view_family || entry?.vm?.view_family_id || "default"),
+      dimension_id: String(spec.dimension_id || entry?.vm?.dimension_id || "A"),
+    };
+  }
+
+  function multilevelSetStationIdentity(entry, focusRef) {
+    if (!entry) return;
+    const parts = multilevelStationFrameParts(entry);
+    entry.stationFocusRef = focusRef == null ? (entry.stationFocusRef || null) : String(focusRef);
+    entry.stationIdentity = multilevelStationIdentity(
+      parts.level_id, parts.view_family_id, parts.dimension_id, entry.stationFocusRef
+    );
+  }
+
+  /** 当前站是否包含 target 的权威 contain 边（source=当前 focus）。 */
+  function multilevelContainedByCurrentFocus(current, targetId) {
+    const focus = String(current?.focusNodeId || "");
+    if (!focus) return false;
+    for (const edge of current?.vm?.edges || []) {
+      if (String(edge?.type || "") !== "contain") continue;
+      const ends = multilevelEdgeEnds(edge);
+      if (ends && String(ends.source) === focus && String(ends.target) === String(targetId)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * rev64（S5-ADDENDUM-1）：单一 route resolver 的复用判定。
+   * 返回 {route:"reuse_ancestor"|"push"|"blocked", reuse_index, station_identity, focus_ref, reason_code}。
+   */
+  function multilevelResolveStationRoute(destination, node, incomingEdge) {
+    const drill = state.graphMultilevel?.drill;
+    const stack = drill?.stack || [];
+    if (!destination || destination.destination === "blocked") {
+      return { route: "blocked", reason_code: destination?.reason || "no_authoritative_entry" };
+    }
+    // LL 目的地：LL 已在访问栈链首 ⇒ 复用祖先，不 push 第二份。
+    if (destination.destination === "ll_subgraph") {
+      const root = stack[0];
+      if (root) {
+        if (!root.stationIdentity) multilevelSetStationIdentity(root, root.stationFocusRef || `frame:${root.focusNodeId || ""}`);
+        return {
+          route: "reuse_ancestor", reuse_index: 0,
+          station_identity: root.stationIdentity, focus_ref: root.stationFocusRef || null,
+          reason_code: "ancestor_reuse",
+        };
+      }
+      return { route: "blocked", reason_code: "no_ancestor_station" };
+    }
+    const authority = multilevelNodeAuthority(node);
+    const parts = multilevelStationFrameParts(stack[stack.length - 1]);
+    // 权威 subgraph_ref → 目标站身份；全栈命中则复用。
+    if (authority.hasAuthoritativeEntry) {
+      const focusRef = String(authority.subgraphRef.subgraph_id || "");
+      const identity = multilevelStationIdentity(
+        parts.level_id, parts.view_family_id, parts.dimension_id, focusRef
+      );
+      const idx = stack.findIndex((e) => e && e.stationIdentity === identity);
+      if (idx >= 0) {
+        return { route: "reuse_ancestor", reuse_index: idx, station_identity: identity,
+          focus_ref: focusRef, reason_code: "ancestor_reuse" };
+      }
+      return { route: "push", station_identity: identity, focus_ref: focusRef, reason_code: "push_new_station" };
+    }
+    // 无 subgraph_ref：in-scope extend 过渡权威。
+    if (incomingEdge) {
+      const current = stack[stack.length - 1];
+      // 目标被当前 focus contain ⇒ 与当前站同一逻辑身份，复用当前祖先并 focus 目标（如 013→014）。
+      if (current && multilevelContainedByCurrentFocus(current, node?.id || destination.id)) {
+        if (!current.stationIdentity) {
+          multilevelSetStationIdentity(current, current.stationFocusRef || `frame:${current.focusNodeId || ""}`);
+        }
+        return { route: "reuse_ancestor", reuse_index: stack.length - 1,
+          station_identity: current.stationIdentity, focus_ref: current.stationFocusRef || null,
+          reason_code: "ancestor_reuse" };
+      }
+      return { route: "push", station_identity: null, focus_ref: null, reason_code: "extend_transition" };
+    }
+    return { route: "blocked", reason_code: "no_authoritative_subgraph_entry" };
+  }
+
   /**
    * rev62：后端权威字段投影（不扩 VM role/kind，不读 presentation）。
    * tri-state subgraph_ref：
@@ -2717,7 +2864,7 @@ async function call(fn, ...args) {
    * - 根 LL 原生成员：LL root 点击 blocked(native_member)，深层点击 ll_subgraph；
    * - extend source 不改成员身份；多归属 blocked(multi_membership)，零禁用。
    */
-  function multilevelResolveDestination(node, incomingEdge, dimension, memberships) {
+  function multilevelResolveDestinationBase(node, incomingEdge, dimension, memberships) {
     const id = String(node?.id || "");
     const dim = String(dimension || "");
     const owners = [...new Set((memberships || []).map(String).filter(Boolean))];
@@ -2774,6 +2921,33 @@ async function call(fn, ...args) {
     return { ...base, destination: "blocked", reason: "no_authoritative_entry", role: "member" };
   }
 
+  /** 单一 resolver：目的地 + 复用路由（reuse_ancestor/push/blocked）。 */
+  function multilevelResolveDestination(node, incomingEdge, dimension, memberships) {
+    const destination = multilevelResolveDestinationBase(node, incomingEdge, dimension, memberships);
+    const route = multilevelResolveStationRoute(destination, node, incomingEdge);
+    return { ...destination, ...route };
+  }
+
+  /** rev64：命中祖先站 ⇒ 截断栈到该祖先、focus 目标，不 push 第二份；仍是导航（小窗保留）。 */
+  function reuseMultilevelAncestor(targetId, reuseIndex) {
+    const drill = state.graphMultilevel?.drill;
+    const mounted = state.graphMultilevel?.mounted;
+    if (!drill || !mounted?.renderer) return false;
+    const idx = Number(reuseIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= drill.stack.length) return false;
+    while (drill.stack.length - 1 > idx) drill.stack.pop();
+    const entry = drill.stack[idx];
+    if (!entry) return false;
+    entry.focusNodeId = String(targetId);
+    applyMultilevelView(entry);
+    mounted.setFocusNode?.(String(targetId));
+    mounted.renderer.setFocusNode?.(String(targetId));
+    mounted.renderer.selectNode?.(String(targetId));
+    updateMultilevelHint(String(targetId));
+    openGraphEditorJumpPreview(String(targetId));
+    return true;
+  }
+
   function enterMultilevelNode(nodeId) {
     const g = state.graphMultilevel;
     const mounted = g?.mounted;
@@ -2813,7 +2987,11 @@ async function call(fn, ...args) {
       current.vm?.dimension_id || rootPayload.vm?.dimension_id,
       memberships
     );
-    if (destination.destination === "blocked") return false;
+    state.graphMultilevel.lastRoute = destination;
+    if (destination.route === "blocked") return false;
+    if (destination.route === "reuse_ancestor") {
+      return reuseMultilevelAncestor(targetId, destination.reuse_index);
+    }
     if (destination.destination === "ll_subgraph") {
       return enterMultilevelRootLL(targetId);
     }
@@ -3027,6 +3205,8 @@ async function call(fn, ...args) {
       backgroundEdges: [],
       backgroundLayers,
       returnViaBridge,
+      stationIdentity: destination.station_identity || null,
+      stationFocusRef: destination.focus_ref || null,
     };
     const anchor = targetSceneNode
       ? { id: String(targetId), x: targetSceneNode.x, y: targetSceneNode.y }
@@ -3576,11 +3756,12 @@ async function call(fn, ...args) {
         );
         // preview 与导航解耦：reference-only（subgraph_ref=null 且无 extend）不弹跳转小窗；
         // 成员（含 005）与可导航目标保留预览。
-        const shouldPreview = destination.destination !== "blocked"
+        state.graphMultilevel.lastRoute = destination;
+        const shouldPreview = destination.route !== "blocked"
           || nodeRecord.membership_status === "member"
           || destination.reason === "multi_membership";
         if (shouldPreview) openGraphEditorJumpPreview(node_id);
-        const wantsSubgraph = destination.destination !== "blocked"
+        const wantsSubgraph = destination.route !== "blocked"
           && !sameAsCurrentOrigin && !sameComponent;
         if (wantsSubgraph) {
           if (drill && drill.stack.length >= 1) {
