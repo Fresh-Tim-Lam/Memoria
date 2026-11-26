@@ -313,12 +313,22 @@ def test_current_repo_baseline_is_honest():
     if statuses["RULE-NAME"] == STATUS_PARTIAL:
         assert any(f["rule_id"] == "RULE-NAME" and f["status"] == STATUS_PARTIAL for f in findings)
 
-    # No-id-special / role / return / data-write / semantic are green on the current HEAD.
+    # No-id-special / role / return / semantic are green on the current HEAD.
     assert statuses["RULE-NO-ID-SPECIAL"] == STATUS_PASS
     assert statuses["RULE-ROLE"] == STATUS_PASS
     assert statuses["RULE-RETURN"] == STATUS_PASS
-    assert statuses["RULE-DATA-WRITE"] == STATUS_PASS
     assert statuses["RULE-SEMANTIC"] == STATUS_PASS
+
+    # Write path: kb.py still calls apply_plan inside _propose_write (validate+dry-run then write),
+    # so RULE-DATA-WRITE MUST be FAIL until it becomes plan-only. Unimplemented contract items are
+    # PENDING_BACKEND and must not surface as PASS.
+    assert statuses["RULE-DATA-WRITE"] == STATUS_FAIL
+    write_fails = [f for f in findings if f["rule_id"] == "RULE-DATA-WRITE" and f["status"] == STATUS_FAIL]
+    assert any("apply_plan" in f["evidence"] or "直接落盘" in f["evidence"] for f in write_fails)
+    assert "RULE-DATA-WRITE" in report["summary"]["pending_backend"]
+    # Ancestor/root station identity reuse is not implemented in the frontend: PENDING_FRONTEND,
+    # never a PASS (unless a reuse function is added without id/degree/presentation guessing).
+    assert "RULE-SCOPE" in report["summary"]["pending_frontend"] or statuses["RULE-SCOPE"] == STATUS_FAIL
 
     # RULE-TEST is green once the four fixtures exist (static checker + pytest gate are present).
     assert statuses["RULE-TEST"] in {STATUS_PASS, STATUS_PARTIAL}
@@ -365,3 +375,28 @@ def test_cli_json_output(tmp_path):
     assert "pending_backend" in payload["summary"]
     assert "pending_frontend" in payload["summary"]
     assert payload["presentation_visual_reads"], "visual presentation reads must be recorded separately"
+
+
+def test_write_path_contract_fixtures_catch_violations(tmp_path):
+    """Synthetic fixtures prove the checker catches every write-path/ancestor violation class.
+
+    RED-by-design fixtures: direct write, missing approval, missing backup, non-append-only
+    audit, graph.json as a write target, and id-special-cased ancestor reuse.
+    """
+    fixture_runner = REPO / "artifacts/agent/graph-parity-tests/run-dev-rules-fixtures.py"
+    assert fixture_runner.exists(), "fixture gate runner missing"
+    out = tmp_path / "fixtures.json"
+    proc = subprocess.run(
+        [sys.executable, str(fixture_runner), "--json", str(out)],
+        capture_output=True, text=True, encoding="utf-8", cwd=str(REPO),
+    )
+    assert proc.returncode == 0, proc.stdout[-1200:] + proc.stderr[-800:]
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["fixtures"] >= 10
+    assert payload["mismatched"] == 0
+    names = {row["fixture"] for row in payload["results"]}
+    for expected in (
+        "WRITE-DIRECT", "WRITE-NO-APPROVAL", "WRITE-NO-BACKUP",
+        "WRITE-AUDIT-NON-APPEND", "WRITE-GRAPHJSON", "ANCESTOR-ID-REUSE",
+    ):
+        assert expected in names, expected
