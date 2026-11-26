@@ -319,18 +319,34 @@ def test_current_repo_baseline_is_honest():
     assert statuses["RULE-RETURN"] == STATUS_PASS
     assert statuses["RULE-SEMANTIC"] == STATUS_PASS
 
-    # Write path: WP2 plan-only has landed — direct write finding must be 0. Unimplemented
-    # contract items (approval token / byte-exact undo) stay PENDING_BACKEND, never PASS.
+    # Write path: WP2 plan-only + WP4/WP5 writer undo byte-exact have landed — direct-write FAIL
+    # finding must be 0 and no backend PENDING remains.
     write_fails = [f for f in findings if f["rule_id"] == "RULE-DATA-WRITE" and f["status"] == STATUS_FAIL]
     assert not [f for f in write_fails if "apply_plan" in f["evidence"] or "直接落盘" in f["evidence"]], \
         "plan-only propose_write must not carry a direct-write FAIL finding"
-    assert statuses["RULE-DATA-WRITE"] in {STATUS_PASS, STATUS_SKIP}
-    if statuses["RULE-DATA-WRITE"] == STATUS_SKIP:
-        assert "RULE-DATA-WRITE" in report["summary"]["pending_backend"]
-        assert any(f["status"] == STATUS_SKIP for f in findings if f["rule_id"] == "RULE-DATA-WRITE")
-    # Ancestor/root station identity reuse is not implemented in the frontend: PENDING_FRONTEND,
-    # never a PASS (unless a reuse function is added without id/degree/presentation guessing).
-    assert "RULE-SCOPE" in report["summary"]["pending_frontend"] or statuses["RULE-SCOPE"] == STATUS_FAIL
+    assert statuses["RULE-DATA-WRITE"] == STATUS_PASS
+    assert report["summary"]["pending_backend"] == []
+    assert any(
+        f["rule_id"] == "RULE-DATA-WRITE" and f["status"] == STATUS_PASS
+        and "undo_transaction" in f["evidence"] and "ROLLBACK_FAILED" in f["evidence"]
+        for f in findings
+    )
+    # Full-stack ancestor/root station reuse has landed: no PENDING_FRONTEND remains, and the
+    # checker verifies the three required functions plus parameter cleanliness.
+    assert statuses["RULE-SCOPE"] == STATUS_PASS
+    assert report["summary"]["pending_frontend"] == []
+    assert any(
+        f["rule_id"] == "RULE-SCOPE" and f["status"] == STATUS_PASS
+        and "multilevelResolveStationRoute" in f["evidence"]
+        for f in findings
+    )
+    # Frontend write path is approval-only (approve/reject/preflight, no apply/undo button) and
+    # must not be reported as PENDING_FRONTEND anymore.
+    assert any(
+        f["rule_id"] == "RULE-DATA-WRITE" and f["status"] == STATUS_PASS
+        and "approval-only" in f["evidence"]
+        for f in findings
+    )
 
     # RULE-TEST is green once the four fixtures exist (static checker + pytest gate are present).
     assert statuses["RULE-TEST"] in {STATUS_PASS, STATUS_PARTIAL}
@@ -399,6 +415,6 @@ def test_write_path_contract_fixtures_catch_violations(tmp_path):
     names = {row["fixture"] for row in payload["results"]}
     for expected in (
         "WRITE-DIRECT", "WRITE-NO-APPROVAL", "WRITE-NO-BACKUP",
-        "WRITE-AUDIT-NON-APPEND", "WRITE-GRAPHJSON", "ANCESTOR-ID-REUSE",
+        "WRITE-AUDIT-NON-APPEND", "WRITE-GRAPHJSON", "WRITE-NO-UNDO", "ANCESTOR-ID-REUSE",
     ):
         assert expected in names, expected
