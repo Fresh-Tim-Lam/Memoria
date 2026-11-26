@@ -1,4 +1,4 @@
-﻿# Memoria 待办清单（整理版）
+# Memoria 待办清单（整理版）
 
 > 整理日期：2026-08-20（由原 `to-dolist.md` 与 `dicussion.md` 合并去重后按功能域归类）。
 > 维护规范：[conventions/ledger-maintenance.md](conventions/ledger-maintenance.md) —— K1 真开放 / K2 代码完成·验收未闭环 / K3 待评审 / K4 已收口；证据锚必填；规则 8：体积 ≤36 KB，已收口条目按批次出表入 §10。
@@ -423,3 +423,24 @@
 > **验收引用**：`artifacts/agent/graph-patch-audit.md` sha256 `935eee6a…`；`artifacts/agent/graph-agent-dev-rules-v1.md` sha256 `14202fa5…`；当前基线 `pytest -q tests/graph/ui tests/graph/render` → **19 passed**（`artifacts/agent/verify/graph/visual-parity/REPORT.md:47`）+ `assoc-nav-live.json` PASS 25 checks。
 > **计数口径差异（已登记待校准）**：artifact 摘要 9/22/13、§6 分类表 10/19/15、行级标签实测 10/22/12；台账按摘要 9/22/13 登记，P1 后置"计数口径统一"，不以未校准计数作验收。
 > 详情（44 项分批台账 / 9 条规则门禁 / 排期边界 / 证据）→ [todo/27-graph-agent-de-patch.md](todo/27-graph-agent-de-patch.md)。**不新建任务**（任务板满）。
+
+***
+
+## 28. 图谱-agent 写路径实现计划（WP0–WP5；2026-11-26）
+
+> 📅 2026-11-26｜**状态：WP0/WP1 已完成；WP2–WP5 待实现**｜依据 `dec-20261126-ancestor-reuse-mvp`、`dec-20261126-write-path-core` + `S10-ADDENDUM-1` / `S5-ADDENDUM-1` / `S6-ADDENDUM-6` + MVP 设计 `840258f4…` / 契约复核 `c308b489…`；**live KB 写仍 HOLD，先在隔离 KB 验收**；本文不写具体版本号。
+> **定稿链路**：agent `propose_write`（plan-only）→ 人确认（`approval_id`，一次性/TTL/hash+edition 绑定）→ writer preflight（G1–G10）→ **backup BEFORE（先于 apply）** → staging atomic apply → verify → undo/audit；**agent 不得直写**，writer 唯一 apply/undo；失败零写入。
+> **禁止**：先实现后补 checker（§27 checker-first）；无 approval/无 backup 就 apply；把 staging 当 live；写 live KB（HOLD）；改冻结稿；把"核心模块"当"解除门禁"。
+
+| WP | 名称 / 状态 | 写域（建议；最终由 Lead 按独占写域确认） | 证据 | 依赖 | 验收 |
+|---|---|---|---|---|---|
+| **WP0** | decision/contract — **已完成** | `team/decisions.jsonl`；`docs/design/multilevel-graph/{S10-ADDENDUM-1,S5-ADDENDUM-1,S6-ADDENDUM-6}.md`；`artifacts/agent/graph-agent-write-path-{mvp-design,contract-review}.md` | 人裁 2 条 + 三增补；设计 `840258f4…`；复核 `c308b489…`（pass-with-conditions） | 无 | 决策可查、增补 sha 固定、复核五问结论与 R1–R8 清单在案 |
+| **WP1** | checker-first RED — **已完成（checker RED 为预期；待收口）** | `scripts/verify/check_graph_agent_rules.py`；`tests/graph/test_graph_agent_dev_rules.py`；`artifacts/agent/graph-parity-tests/**` | `WRITE-PATH-CHECKER-REPORT.md` `9ccc0b29…`；`RULE-DATA-WRITE=FAIL`（`_propose_write` 仍直接落盘）；6 类 fixture / 14 variants / 14 passed；pytest 16 passed；旧 19 passed 不回归 | WP0 | checker 能抓违规（0 mismatch）；RED 真实不放宽；JSON 可复核 |
+| **WP2** | propose-only — **待实现** | `src/memoria/services/agent/tools/kb.py`（提案入口）、`plan.py`、新增 proposal store、`tests/graph/curation/**` | proposal schema/不可变/REVISE 单测；dry-run **磁盘零写入**（mtime/sha）；agent apply ⇒ `GRAPH_WRITE_FORBIDDEN`；checker direct-write finding 消失 | WP1；WP0 的 `S10-ADDENDUM-1`；proposal store 契约（R1） | U-STATE/U-PATCH/U-ANCESTOR 全 PASS；proposal_id/幂等键可复算；无 apply 路径 |
+| **WP3** | 人确认 / preflight — **待实现** | `src/memoria/presentation/api/ui.py`（pending/approve/preflight）、`services/agent/approvals.py`、`ui/static/app/js/plan-confirm.js`、`tests/graph/curation/**` | 确认卡（diff/risk/rollback/edition）；approval 一次性/TTL/hash+edition 绑定；G1–G10 负例矩阵；UI/CDP 证据 | WP2 | 未确认/拒绝/过期/篡改/agent 直调 approve ⇒ 零写入；G1–G10 逐项 PASS |
+| **WP4** | backup-before-apply / atomic apply / undo — **待实现** | `src/memoria/services/agent/apply.py`、`backup.py`、`plan.py`、可能新增 `curation_writer.py`、`tests/graph/curation/**` | BEFORE 全量 manifest（files/root_sha）；`BACKUP_CREATED` 必先于 apply；staging 失败 live 不变；undo 逐字节 sha==BEFORE；`GRAPH_CURATION_*` 负例；隔离 KB 集成 | WP3 | 备份失败/apply 失败 ⇒ 零写入；undo 一次事务回退 PASS；edition→S9 失效断言 |
+| **WP5** | audit / E2E / HOLD 解除评估 — **待实现** | `src/memoria/services/agent/audit.py`、`.memoria/agent/audit/graph/curation/` 写入器、`tests/graph/curation/**`、`artifacts/agent/verify/**` | 七类 audit 事件 + hash chain + `AUDIT-MANIFEST`；propose→approve→preflight→backup→apply→verify→undo E2E；checker 转 GREEN；HOLD 评估报告 | WP4 | audit append-only/断链 fail-closed；DoD 8 条；**live KB 写不自动放开**，HOLD 解除交 Lead/人裁 |
+
+> **顺序/并行**：WP2 → WP3 → WP4 → WP5 **串行**（写域重叠，禁止并行）；§27 读路径可与写路径并行，但**不同文件/不同写域**；同一文件（如 `tools/kb.py`）不可两边同时改。
+> **验收基线**：每包必须跑同一 checker + 定向 pytest + 隔离 KB fixture；旧 19 passed 与旧 `assoc-nav-live` 不得当当前验收；`PENDING_BACKEND/PENDING_FIELDS` 必须带 decision/owner/expiry，gate 不得宣 PASS。
+> 详情（逐包范围/证据/风险/门禁命令/证据 sha）→ [artifacts/agent/graph-agent-write-path-plan-report.md](../artifacts/agent/graph-agent-write-path-plan-report.md)。**不新建任务**（任务板满）；**不改 §13/§26/§27**。
