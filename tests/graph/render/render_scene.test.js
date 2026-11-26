@@ -79,6 +79,7 @@ function makeCtx() {
         dash: this._dash.slice(),
         strokeStyle: this.strokeStyle,
         lineWidth: this.lineWidth,
+        alpha: this.globalAlpha,
         from: { x: this._mx, y: this._my },
         to: this._lx == null ? null : { x: this._lx, y: this._ly },
       });
@@ -834,10 +835,12 @@ function run() {
       edges: [
         { id: "reference|kp-aur-005|kp-aur-010", type: "reference" },
         { id: "reference|kp-aur-005|kp-aur-011", type: "reference" },
+        { id: "extend|kp-aur-005|kp-aur-010", type: "extend" },
+        { id: "contain|kp-aur-005|kp-aur-011", type: "contain" },
       ],
     };
     const presentation = {
-      degrees: { "kp-aur-005": 2, "kp-aur-010": 1, "kp-aur-011": 1 },
+      degrees: { "kp-aur-005": 4, "kp-aur-010": 2, "kp-aur-011": 2 },
       names: {},
       groups: [],
       links: [],
@@ -849,6 +852,25 @@ function run() {
     const ctx = r._ctx;
     const p = (id) => r.getPositions().get(id);
     const moveTo = (pt) => { r._onPointerMove({ clientX: pt.x, clientY: pt.y }); r._draw(); };
+    const EDGE_COLORS = ["#58a6ff", "#d29922", "#3fb950"];
+    const baseSnapshot = () => {
+      ctx.strokes.length = 0;
+      ctx.fillStyles.length = 0;
+      r._draw();
+      const strokes = ctx.strokes
+        .filter((s) => EDGE_COLORS.includes(s.strokeStyle))
+        .map((s) => ({
+          strokeStyle: s.strokeStyle,
+          lineWidth: s.lineWidth,
+          alpha: s.alpha,
+          dash: s.dash.slice(),
+          from: s.from,
+          to: s.to,
+        }))
+        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+      const arrowFills = ctx.fillStyles.filter((c) => EDGE_COLORS.includes(c)).sort();
+      return { strokes, arrowFills };
+    };
     const drawAndCount = () => {
       ctx.strokes.length = 0;
       r._draw();
@@ -859,19 +881,27 @@ function run() {
       r.selectNode(id);
       r._draw();
     };
+    const baseBefore = baseSnapshot();
+    assert.strictEqual(baseBefore.strokes.length, 4, "四条 shown 数据边都应有 base stroke");
+    assert.strictEqual(baseBefore.arrowFills.length, 4, "每条 shown 数据边都应有一个箭头 fill");
+    const byColor = (color) => baseBefore.strokes.filter((s) => s.strokeStyle === color);
+    assert.ok(byColor("#58a6ff").every((s) => Math.abs(s.alpha - 0.45) < 1e-6 && Math.abs(s.lineWidth - 1.2) < 1e-6));
+    assert.ok(byColor("#d29922").every((s) => Math.abs(s.alpha - 0.95) < 1e-6 && Math.abs(s.lineWidth - 2.4) < 1e-6));
+    assert.ok(byColor("#3fb950").every((s) => Math.abs(s.alpha - 0.45) < 1e-6 && Math.abs(s.lineWidth - 1.2) < 1e-6));
 
-    // hover node 005 → 相邻两条 shown reference 边高亮
+    // hover node 005 → 相邻四条 shown 边 overlay；非相邻/base 外观必须逐项不变
     moveTo(p("kp-aur-005"));
     assert.strictEqual(r._hoverId, "kp-aur-005");
     assert.strictEqual(r._hoverEdgeId, null);
     assert.strictEqual(r.lastRender.edges, beforeRenderEdges, "hover 不得改变语义边统计");
-    assert.strictEqual(r.lastRender.hoverHighlightDraws, 2, "hover 005 应高亮 2 条相邻 shown 边");
+    assert.strictEqual(r.lastRender.hoverHighlightDraws, 4, "hover 005 应高亮 4 条相邻 shown 边");
+    assert.deepStrictEqual(baseSnapshot(), baseBefore, "hover 前后每条 shown 数据边的 base stroke/alpha/width/dash/arrow 必须不变");
     const hoverNodeTokens = drawAndCount();
-    assert.strictEqual(hoverNodeTokens.length, 2);
+    assert.strictEqual(hoverNodeTokens.length, 4);
     assert.ok(hoverNodeTokens.every((s) => s.dash.length === 0), "hover 高亮 token 必须实线、无箭头");
     assert.deepStrictEqual(r._edgeList.map((e) => e.id).sort(), beforeEdgeList);
 
-    // hover edge（两条 reference 之间任取一条）→ 只高亮该 shown 边
+    // hover edge（005↔010 之间的 reference 边）→ 只高亮该 shown 边
     r.clearHover();
     r._draw();
     const a = p("kp-aur-005"), b = p("kp-aur-010");
@@ -880,13 +910,14 @@ function run() {
     assert.ok(r._hoverEdgeId, "hover 到边时应设置 _hoverEdgeId");
     assert.strictEqual(r.lastRender.hoverHighlightDraws, 1, "hover 边只高亮该边");
     assert.strictEqual(r.lastRender.edges, beforeRenderEdges);
-    assert.deepStrictEqual(r._edgeList.map((e) => e.id).sort(), beforeEdgeList);
+    assert.deepStrictEqual(baseSnapshot(), baseBefore, "hover edge 也不得改变任何 data edge 外观");
 
-    // hover 另一节点 → 切换高亮，不累计
+    // hover 另一节点 → 切换高亮，不累计；base 外观仍不变
     moveTo(p("kp-aur-011"));
     assert.strictEqual(r._hoverId, "kp-aur-011");
     assert.strictEqual(r._hoverEdgeId, null);
-    assert.strictEqual(r.lastRender.hoverHighlightDraws, 1, "hover 011 只高亮它的一条 shown 边");
+    assert.strictEqual(r.lastRender.hoverHighlightDraws, 2, "hover 011 只高亮它的两条 shown 边");
+    assert.deepStrictEqual(baseSnapshot(), baseBefore, "切换 hover 对象不得改变 data edge 外观");
 
     // 空白 / mouseleave 退出
     moveTo({ x: 1, y: 1 });
@@ -914,6 +945,7 @@ function run() {
     assert.strictEqual(r.lastRender.hoverHighlightDraws, 0, "click/selected 不得驱动边高亮");
     assert.strictEqual(r.lastRender.edges, beforeRenderEdges);
     assert.deepStrictEqual(r._edgeList.map((e) => e.id).sort(), beforeEdgeList);
+    assert.deepStrictEqual(baseSnapshot(), baseBefore, "click/selected 不得改变 data edge 外观");
 
     // 视图切换/导航渲染、reset、resize 后清除 hover
     moveTo(p("kp-aur-005"));

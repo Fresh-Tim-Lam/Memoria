@@ -1939,6 +1939,32 @@ async function call(fn, ...args) {
     return ids;
   }
 
+  /**
+   * rev63：cluster 可导航性必须来自权威 VM（当前站 VM 节点/contain 派生）。
+   * presentation group 只提供视觉候选；无 VM 成员依据时仅视觉/预览，不得作为可进入 cluster。
+   */
+  function multilevelGroupAuthority(entry, groupId) {
+    const candidates = multilevelGroupMembers(entry?.presentation, groupId);
+    const members = multilevelVmScopedGroupMembers(entry, candidates);
+    const memberIds = new Set(members);
+    let hasContainSupport = false;
+    for (const edge of entry?.vm?.edges || []) {
+      if (String(edge?.type || "") !== "contain") continue;
+      const ends = multilevelEdgeEnds(edge);
+      if (!ends) continue;
+      if (memberIds.has(String(ends.source)) || memberIds.has(String(ends.target))) {
+        hasContainSupport = true;
+        break;
+      }
+    }
+    return {
+      candidates,
+      members,
+      hasVmMembers: members.size > 0,
+      hasContainSupport,
+    };
+  }
+
   /** 视觉子组：只把 presentation child group 投影给子站显示；成员交集仍由 VM 作用域决定。 */
   function multilevelVisualChildGroupsForStation(presentation, groupId, members) {
     return multilevelChildGroups(presentation, groupId)
@@ -2238,14 +2264,13 @@ async function call(fn, ...args) {
     // 而不是把同一个空簇再压一层。
     if (String(current.groupId || "") === String(groupId)) return backMultilevelView();
     // presentation group 只提供视觉候选；成员资格必须由当前站 VM 权威过滤/contain 派生。
-    const candidateMembers = multilevelGroupMembers(current.presentation, groupId);
-    const members = multilevelVmScopedGroupMembers(current, candidateMembers);
-    // 成员节点先限定在权威 VM 内；child focus 由成员子图的 degree + canonical tie-break 决定，
-    // 不依赖 VM 数组顺序/demo id。
+    // cluster 准入：presentation group 仅是视觉候选；必须有当前站权威 VM 成员/contain 派生。
+    const groupAuthority = multilevelGroupAuthority(current, groupId);
+    const members = groupAuthority.members;
     const memberNodes = (current.vm?.nodes || [])
       .filter((n) => members.has(String(n.id)))
       .map((n) => ({ ...n, presence: "shown" }));
-    if (!memberNodes.length) {
+    if (!groupAuthority.hasVmMembers || !memberNodes.length) {
       state.graphMultilevel.lastBlockedReason = "group_station_no_authoritative_members";
       return false;
     }
@@ -2841,12 +2866,14 @@ async function call(fn, ...args) {
     // association leaf；仅作为 extend source 的原生节点（如 node-006）不构成。
     const isAssociationLeaf = incomingIds.length > 0 || forceBridgeReturn;
     let bridgeId = null;
+    let returnBridgeId = "";
     if (isAssociationLeaf) {
       bridgeId = (forceBridgeReturn ? String(current.focusNodeId) : null)
         || incomingIds.find((id) => byId.has(id))
         || [...neighborIds].find((id) => String(id) === String(current.focusNodeId))
         || outgoingIds.find((id) => byId.has(id))
         || [...neighborIds][0] || null;
+      returnBridgeId = String(bridgeId || "");
       // rev54：前景准入收编为单一规则（与 resolveDestination 同源）：
       //   {target} ∪ {唯一 bridge_return} ∪ {权威 VM 边 + dimension + memberships 准入的一跳}
       // presentation link / demo-groups.links 只对已准入节点做布局/视觉，不新增成员或分组。
@@ -2893,6 +2920,8 @@ async function call(fn, ...args) {
       const addVisualLink = (ln) => {
         const s = String(ln?.source || "");
         const t = String(ln?.target || "");
+        // bridge_return 只是返回通道，不作为任何视觉/数据边端点。
+        if ((returnBridgeId && s === returnBridgeId) || (returnBridgeId && t === returnBridgeId)) return;
         if (!admitted.has(s) || !admitted.has(t)) return;
         const key = `${s}|${t}|${ln?.kind || ""}`;
         if (seenLinks.has(key)) return;
@@ -2927,18 +2956,28 @@ async function call(fn, ...args) {
     }).filter(Boolean);
     // rev53：leaf/节点子图的前景边不只 extend——target 与 bridge 之间可能是 reference
     // （如 011→013），必须保留真实数据边，否则 013 站只有节点没有边。
+    // rev63：hollow/bridge_return 不得作为数据边端点（不是 extend source/target，也不参与统计/邻接）。
     const visibleEdges = allEdgePool.filter((e) => {
       const ends = multilevelEdgeEnds(e);
-      return ends && fgIds.includes(String(ends.source)) && fgIds.includes(String(ends.target));
+      if (!ends) return false;
+      const src = String(ends.source);
+      const tgt = String(ends.target);
+      if (returnBridgeId && (src === returnBridgeId || tgt === returnBridgeId)) return false;
+      return fgIds.includes(src) && fgIds.includes(tgt);
     }).map((e) => ({ ...e, presence: "shown" }));
-    if (!nodes.length || (!visibleEdges.length && !presentationLinks.length)) return false;
+    if (!nodes.length) return false;
+    // association leaf 允许只有 {target, hollow bridge} 且无数据边（bridge 只作返回通道）。
+    if (!isAssociationLeaf && !visibleEdges.length && !presentationLinks.length) return false;
     const curNames = current.presentation?.names || {};
     const names = {};
     const degrees = {};
     for (const id of fgIds) {
       // rev57：同一规范名称函数；缺 curNames 也不能退化成 id（node-002 全站=第二个知识点）。
       names[id] = multilevelCanonicalName(id);
-      degrees[id] = Number((current.presentation?.degrees || {})[id] || 0);
+      // rev63：bridge_return 不参与 degree/统计。
+      degrees[id] = (returnBridgeId && String(id) === returnBridgeId)
+        ? 0
+        : Number((current.presentation?.degrees || {})[id] || 0);
     }
     const files = {};
     const curFiles = current.presentation?.files || {};

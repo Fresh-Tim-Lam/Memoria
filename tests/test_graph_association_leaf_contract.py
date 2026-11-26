@@ -294,8 +294,8 @@ def test_enter_group_uses_vm_authority_not_presentation_member_ids() -> None:
     enter = src[enter_start:]
     enter = enter[:enter.index("\n  function ", 10)]
     assert "member_ids" not in enter
-    assert "multilevelGroupMembers(current.presentation, groupId)" in enter
-    assert "multilevelVmScopedGroupMembers(current, candidateMembers)" in enter
+    assert "multilevelGroupAuthority(current, groupId)" in enter
+    assert "groupAuthority.hasVmMembers" in enter
     assert "multilevelVisualChildGroupsForStation(" in enter
     assert "lastBlockedReason = \"group_station_no_authoritative_members\"" in enter
     assert "emptyGroup" not in src
@@ -368,3 +368,46 @@ def test_group_child_focus_canonical_tiebreak_and_one_hop() -> None:
     enter = enter[:enter.index("\n  function ", 10)]
     assert enter.index("const memberNodes") < enter.index("multilevelOneHopExtendTargetIds(current, childFocusId)")
     assert 'String(edge?.type || "") !== "extend"' in src
+
+def test_bridge_return_is_not_data_edge_endpoint() -> None:
+    """rev63（用户批注②）：hollow/bridge_return 只承担返回，不是真实数据节点。
+
+    - association leaf 的 visibleEdges 必须排除 bridge 端点（不做 extend source/target）；
+    - bridge degree 置 0（不参与统计/邻接），presentation link 也不得挂 bridge；
+    - association leaf 允许 {target, bridge} 且无数据边，不因 edges 为空拒绝建站；
+    - 返回入口只由 entry.returnViaBridge/hollowNodeId 提供，不靠数据边。
+    """
+    src = _src()
+    enter = src[src.index("function enterMultilevelNode("):]
+    enter = enter[:enter.index("\n  function backMultilevelView(", 10)]
+    assert "returnBridgeId" in enter
+    assert "src === returnBridgeId || tgt === returnBridgeId" in enter
+    assert "(returnBridgeId && String(id) === returnBridgeId)" in enter
+    assert "if (!nodes.length) return false;" in enter
+    assert "if (!isAssociationLeaf && !visibleEdges.length && !presentationLinks.length) return false;" in enter
+    assert "if ((returnBridgeId && s === returnBridgeId) || (returnBridgeId && t === returnBridgeId)) return;" in enter
+    # 无 id/demo 特例
+    assert 'returnBridgeId === "node-' not in src
+
+
+def test_cluster_requires_authoritative_vm_members() -> None:
+    """rev63（用户批注①）：cluster 可导航性来自权威 VM/contain，presentation group 只是视觉候选。
+
+    - `multilevelGroupAuthority()` 用当前站 VM 过滤候选成员，给出 hasVmMembers/containSupport；
+    - enterMultilevelGroup 以 hasVmMembers 作为准入，而不是 presentation group 直接生成可进入站；
+    - contain 权威边可支撑 cluster（rule-proof core：root→004 + 004→005/006/007），
+      折叠隐藏导致视觉上“无边”，不是缺权威。
+    """
+    src = _src()
+    assert "function multilevelGroupAuthority(entry, groupId)" in src
+    auth = src[src.index("function multilevelGroupAuthority("):]
+    auth = auth[:auth.index("function multilevelVisualChildGroupsForStation(")]
+    assert "multilevelGroupMembers(entry?.presentation, groupId)" in auth
+    assert "multilevelVmScopedGroupMembers(entry, candidates)" in auth
+    assert "hasVmMembers" in auth and "hasContainSupport" in auth
+    assert 'String(edge?.type || "") !== "contain"' in auth
+    enter = src[src.index("function enterMultilevelGroup("):]
+    enter = enter[:enter.index("\n  function ", 10)]
+    assert "multilevelGroupAuthority(current, groupId)" in enter
+    assert "!groupAuthority.hasVmMembers" in enter
+    assert "group_station_no_authoritative_members" in enter

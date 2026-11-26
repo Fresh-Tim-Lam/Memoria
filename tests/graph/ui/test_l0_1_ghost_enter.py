@@ -245,6 +245,12 @@ def test_hover_highlight_is_separate_overlay_and_has_exit_logic() -> None:
     assert "render(container, vm, opts = {}) {\n      if (this._disposed) fail(\"GRAPH_INTERNAL\", \"Renderer 已 dispose\");\n      this.clearHover();" in src
     assert "update(vm, opts) {\n      opts = opts || {};\n      if (this._disposed) fail(\"GRAPH_INTERNAL\", \"Renderer 已 dispose\");\n      this.clearHover();" in src
     assert "_onContainerResize() {\n      this.clearHover();" in src
+    # FE-F-7：hover 只能叠加 overlay；不得 dim 非相邻数据边或改 base alpha/width
+    assert "const hoverActive = !!(hoverNodeId || hoverEdgeId);" not in src
+    assert "const dim = edge.type === \"extend\" ? false : (hoverActive && !highlighted);" not in src
+    assert "const alpha = dim ? VISUAL.edgeAlphaDim" not in src
+    assert "const alpha = edge.type === \"extend\" ? 0.95 : VISUAL.edgeAlpha;" in src
+    assert "const lineWidth = edge.type === \"extend\" ? 2.4 : VISUAL.edgeWidth;" in src
 
 
 

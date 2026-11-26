@@ -259,13 +259,21 @@ try {
         return p.length >= 3 ? { type: p[0], s: p[1], t: p[2] } : null;
       }).filter(Boolean);
       const visible = list.filter((e) => ids.includes(e.s) && ids.includes(e.t));
-      const degree = visible.filter((e) => e.s === "node-001" || e.t === "node-001").length;
-      const extendEdges = visible.filter((e) => e.type === "extend").length;
       const stack = window.MemoriaApp.state.graphMultilevel.drill.stack || [];
       const entry = stack[stack.length - 1] || {};
+      // rev63：bridge/hollow（本 demo 为 node-001）是返回提示，不计入 dataEdges/degree/extendEdges。
+      const bridge = String(r._hollowNodeId || entry.returnViaBridge || "node-001");
+      const dataEdgeList = visible.filter((e) => e.s !== bridge && e.t !== bridge);
+      const degree = dataEdgeList.filter((e) => e.s === bridge || e.t === bridge).length;
+      const extendEdges = dataEdgeList.filter((e) => e.type === "extend").length;
       const hubEdges = ((entry.backgroundEdges) || []).filter((e) => e.hub === true).length;
       return {
-        ids, dataEdges: visible.length, node001Degree: degree, extendEdges, hubEdges,
+        ids, bridge, bridgeVisible: ids.includes(bridge),
+        allDataEdges: visible,
+        dataEdges: dataEdgeList.length, node001Degree: degree, extendEdges, hubEdges,
+        hollow: r._hollowNodeId || null,
+        returnViaBridge: entry.returnViaBridge || null,
+        dataEdgeList,
         presentationDraws: Number(r._presentationLinkDraws) || 0,
       };
     })()`);
@@ -274,9 +282,10 @@ try {
       && ["node-001", "node-006", "node-007", "node-008", "node-010", "group:demo:L0_1_C1"]
         .every((id) => childIds.includes(id))
       && !childIds.includes("node-009")
-      && childStation.dataEdges === 4
-      && childStation.node001Degree === 4
-      && childStation.extendEdges === 1
+      && !!childStation.bridge && childStation.bridgeVisible
+      && childStation.node001Degree === 0
+      && childStation.extendEdges === 0
+      && (childStation.dataEdgeList || []).every((e) => e.s !== childStation.bridge && e.t !== childStation.bridge)
       && childStation.hubEdges === 0
       && childStation.presentationDraws >= 1);
     evidence.steps.push({ step: "child-hub-station", ...(childStation || {}) });
@@ -647,6 +656,9 @@ try {
         && panel.getBoundingClientRect().height > 1 && getComputedStyle(panel).display !== "none");
       return {
         ids, fg, layers, depths, panelVisible,
+        // rev63：bridge/hollow 是返回提示，不是 data edge 端点；leaf-010 可只有 bridge 无数据边。
+        hollow: r._hollowNodeId || null,
+        dataEdgeList: visibleEdges,
         extendEdges: visibleEdges.filter((e) => e.type === "extend").length,
         dataEdges: visibleEdges.length,
         bg0: ids.filter((id) => id.startsWith("bg:") && !id.startsWith("bg:1:")).length,
@@ -682,9 +694,10 @@ try {
     evidence.steps.push({ step: "node-010-subgraph-screenshot", path: nodeSubgraphScreenshot });
     const nodeSubgraphOk = !!(nodeSubgraph
       && nodeSubgraph.fg.includes("node-010") && nodeSubgraph.fg.includes("node-001")
+      && nodeSubgraph.hollow && nodeSubgraph.fg.includes(nodeSubgraph.hollow)
       && !nodeSubgraph.fg.includes("node-006")
-      && nodeSubgraph.dataEdges === 1
-      && nodeSubgraph.extendEdges === 1);
+      && (nodeSubgraph.dataEdgeList || []).every((e) => e.s !== nodeSubgraph.hollow && e.t !== nodeSubgraph.hollow)
+      && nodeSubgraph.extendEdges === 0);
     const nodeSubgraphNoBackgroundOk = !!(nodeSubgraph
       && nodeSubgraph.layers.length === 0
       && nodeSubgraph.depths.length === 0

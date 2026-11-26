@@ -2646,12 +2646,9 @@
           && (ends.source === hoverNodeId || ends.target === hoverNodeId);
         const hoverEdge = !!hoverEdgeId && edge.id === hoverEdgeId;
         const highlighted = hoverNodeIncident || hoverEdge;
-        const hoverActive = !!(hoverNodeId || hoverEdgeId);
-        // 2026-11-15：association/extend 边是“联想关系”的主视觉，任何情况下不透明化。
-        const dim = edge.type === "extend" ? false : (hoverActive && !highlighted);
-        // 数据边外观不因 click/hover 改变；高亮单独画无箭头半透明 token。
-        const alpha = dim ? VISUAL.edgeAlphaDim
-          : (edge.type === "extend" ? 0.95 : VISUAL.edgeAlpha);
+        // FE-F-7..10：hover 只叠加临时 overlay；不得把非相邻数据边 dim/大幅降透明，
+        // 也不得改变任何数据边的 base alpha/width/type/dash/arrow。
+        const alpha = edge.type === "extend" ? 0.95 : VISUAL.edgeAlpha;
         const lineWidth = edge.type === "extend" ? 2.4 : VISUAL.edgeWidth;
         const padR = Math.max(radiusOf(ends.source), radiusOf(ends.target));
         if (highlighted) {
