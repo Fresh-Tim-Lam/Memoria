@@ -2137,43 +2137,73 @@ async function call(fn, ...args) {
     return parents;
   }
 
-  /** presentation group 仅作“VM 容器节点 → 可见 cluster 绘制 id”的视觉映射；不提供成员资格。 */
+  /**
+   * rev67（记录30 bootstrap）：候选 cluster 发现与 renderer scene 解耦。
+   * presentation.container group 只提供视觉候选；权威依据是 group 候选成员在 VM 中存在（含 suppressed）、
+   * 且 clusterVmId 由 VM contain(structural) 源节点派生（找不到源时为 null，由脚手架规则处理）。
+   */
   function multilevelVisualGroupClusterMap(entry, sceneIds) {
+    const vm = entry?.vm || {};
+    const vmIds = new Set((vm.nodes || []).map((n) => String(n.id)));
+    const containParents = multilevelStructuralParents(vm);
     const map = new Map();
     const clusters = [];
+    const clusterRoots = new Map();
     for (const g of entry?.presentation?.groups || []) {
       if (!g?.container) continue;
       const visual = `group:${String(g.group_id)}`;
-      if (!sceneIds.has(visual)) continue;
       const memberIds = (g.member_ids || []).map(String);
-      for (const mid of memberIds) map.set(mid, visual);
-      clusters.push({ visualId: visual, groupId: String(g.group_id), candidateMembers: memberIds });
+      const vmMemberIds = memberIds.filter((id) => vmIds.has(id));
+      // clusterVmId：组内 VM contain(structural) 源节点；无源时保留 null，交给脚手架/materialize 规则。
+      let clusterVmId = null;
+      for (const edge of vm.edges || []) {
+        if (String(edge?.type || "") !== "contain") continue;
+        const ends = multilevelEdgeEnds(edge);
+        if (!ends) continue;
+        const src = String(ends.source);
+        if (vmMemberIds.includes(src) && containParents.has(String(ends.target))
+          && vmMemberIds.includes(String(ends.target))) { clusterVmId = src; break; }
+      }
+      // 视觉映射只对“VM 中存在的组成员”生效；成员资格仍来自 VM/contain。
+      for (const mid of vmMemberIds) map.set(mid, visual);
+      if (clusterVmId) clusterRoots.set(clusterVmId, visual);
+      clusters.push({ visualId: visual, groupId: String(g.group_id), candidateMembers: vmMemberIds, clusterVmId });
     }
-    return { map, clusters };
+    return { map, clusters, clusterRoots, vmIds };
   }
 
-  /** 当前站 VM 的 contain(structural) 祖先链（不以 presentation.member_ids 作为祖先）。 */
+  /**
+   * 当前站 VM 的 contain(structural) 祖先链。
+   * 可见性来源：renderer scene + 当前站 VM presence=shown（bootstrap 首帧 scene 为空也能算投影）；
+   * 候选 cluster 的 visualId 始终视为候选祖先，不要求 renderer 先有 group visual node。
+   */
   function multilevelProjectionOwners(entry) {
     const vm = entry?.vm || {};
     const sceneIds = multilevelSceneIdSet();
+    const vmShown = new Set((vm.nodes || [])
+      .filter((n) => !n?.presence || String(n.presence) === "shown")
+      .map((n) => String(n.id)));
+    const visible = (id) => sceneIds.has(String(id)) || vmShown.has(String(id));
     const parents = multilevelStructuralParents(vm);
     const byId = new Map((vm.nodes || []).map((n) => [String(n.id), n]));
-    const { map: visualMap, clusters } = multilevelVisualGroupClusterMap(entry, sceneIds);
+    const { map: visualMap, clusters, clusterRoots } = multilevelVisualGroupClusterMap(entry, sceneIds);
     const ownerOf = (rawId) => {
       let cur = String(rawId || "");
       const seen = new Set();
       while (cur && !seen.has(cur)) {
         seen.add(cur);
-        if (sceneIds.has(cur)) return cur;
-        const visual = visualMap.get(cur);
-        if (visual && sceneIds.has(visual)) return visual;
+        if (visualMap.has(cur)) return visualMap.get(cur);
+        if (clusterRoots.has(cur)) return clusterRoots.get(cur);
+        if (visible(cur)) return cur;
         const ps = parents.get(cur) || [];
         if (!ps.length) return null;
+        const direct = ps.find((p) => visualMap.has(p) || clusterRoots.has(p));
+        if (direct) return visualMap.get(direct) || clusterRoots.get(direct);
         cur = ps[0];
       }
       return null;
     };
-    return { ownerOf, parents, byId, sceneIds, visualMap, clusters };
+    return { ownerOf, parents, byId, sceneIds, visualMap, clusters, clusterRoots, visible };
   }
 
   function multilevelProjectedEdgeId(sourceEdgeIds, src, tgt, type) {
@@ -2202,8 +2232,9 @@ async function call(fn, ...args) {
       const src = owners.ownerOf(ends.source);
       const tgt = owners.ownerOf(ends.target);
       if (!src || !tgt) continue;
-      const srcHidden = !owners.sceneIds.has(String(ends.source));
-      const tgtHidden = !owners.sceneIds.has(String(ends.target));
+      // 被映射到候选 cluster 的端点视为“被折叠隐藏”，即使 VM presence=shown（视觉隐藏优先）。
+      const srcHidden = !owners.visible(ends.source) || String(src) !== String(ends.source);
+      const tgtHidden = !owners.visible(ends.target) || String(tgt) !== String(ends.target);
       // 只投影 shown 边，或“一个端点是可见节点、另一个端点被折叠隐藏”的成员边。
       if (String(edge.presence || "") !== "shown" && !(srcHidden !== tgtHidden)) continue;
       if (src === tgt) continue;
@@ -2227,7 +2258,8 @@ async function call(fn, ...args) {
       .map((e) => ({ source: e.src, target: e.tgt, kind: "structure", projection: true,
         sourceEdgeIds: e.sourceEdgeIds.slice() }));
     const clusters = owners.clusters.map((c) => {
-      const cls = { visualId: c.visualId, groupId: c.groupId, clusterVmId: null, hiddenMemberIds: [] };
+      const cls = { visualId: c.visualId, groupId: c.groupId, clusterVmId: null,
+        candidateMembers: (c.candidateMembers || []).slice(), hiddenMemberIds: [] };
       for (const edge of vm.edges || []) {
         if (String(edge?.type || "") !== "contain") continue;
         const ends = multilevelEdgeEnds(edge);
@@ -2318,7 +2350,14 @@ async function call(fn, ...args) {
     entry.stationProjection = projection;
     g.stationProjection = projection;
     mounted.setPresentation(multilevelRenderPresentationFor(entry, projection));
-    // 只喂元数据给 renderer；组物化/骨架/展开由 renderer owner 统一消费，app 不做 sync 重排。
+    // 记录30：仅当存在“非空但无权威投影”的可见簇时，通知 renderer 重建组/场景；
+    // 空脚手架不触发 sync（避免影响 Expand all / 脚手架链）。
+    const needsGroupRebuild = (projection?.clusters || [])
+      .some((c) => !c.materialized && Array.isArray(c.candidateMembers) && c.candidateMembers.length > 0);
+    if (needsGroupRebuild) {
+      mounted.renderer._syncGroups?.();
+      mounted.renderer._syncScene?.();
+    }
     mounted.renderer._draw?.();
     return projection;
   }
@@ -4082,7 +4121,18 @@ async function call(fn, ...args) {
     const vm = payload.vm;
     try {
       // S3-ADDENDUM-3：degree 原值只经 Presentation 元数据喂给 Renderer（不进 VM）
-      state.graphMultilevel.mounted.setPresentation?.(state.graphMultilevel.presentation);
+      {
+        // rev67：首帧 bootstrap 也先算候选 cluster 投影再喂 renderer，不能等 scene 有 group。
+        const rootProbeEntry = {
+          vm: state.graphMultilevel.vm,
+          presentation: state.graphMultilevel.presentation,
+        };
+        const rootProjection = multilevelBuildStationProjection(rootProbeEntry);
+        state.graphMultilevel.stationProjection = rootProjection;
+        state.graphMultilevel.mounted.setPresentation?.(
+          multilevelRenderPresentationFor(rootProbeEntry, rootProjection)
+        );
+      }
       // task-380：focus 居中布局；task-390：H 维度默认章节 focus
       const navFocusId = state.graphMultilevel.nav?.getFrame?.()?.focus || null;
       const hChapterFocus = state.graphMultilevel.hChapterFocus;

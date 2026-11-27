@@ -573,3 +573,31 @@ def test_fx_projection_no_id_demo_special() -> None:
     for bad in ('kp-aur', 'grp:aur', 'group:demo', 'L_ASSOC', "=== \"kp-", "=== \"group:"):
         assert bad not in proj, bad
     assert "edge?.type" in proj and "contain" in proj
+
+def test_bootstrap_cluster_candidates_not_scene_gated() -> None:
+    """记录30 bootstrap：候选 cluster 发现不得以 renderer 已有 group visual node 为先决。
+
+    - 候选来自 presentation.container groups + VM 中存在成员/contain 源；
+    - ownerOf 对隐藏成员沿 contain/成员映射到候选 visualId，不要求 scene 先有 group；
+    - 有投影边后才 materialize_hint=true；无投影非空 cluster 得到 NO_VISIBLE_EDGE 且 false。
+    """
+    src = _src()
+    visual = src[src.index("function multilevelVisualGroupClusterMap("):]
+    visual = visual[:visual.index("function multilevelProjectionOwners(")]
+    assert "sceneIds.has(visual)" not in visual  # 候选发现不以 scene 为先决
+    assert "const vmIds" in visual and "memberIds.filter" in visual
+    assert "clusterRoots" in visual
+    owners = src[src.index("function multilevelProjectionOwners("):]
+    owners = owners[:owners.index("function multilevelProjectedEdgeId(")]
+    assert "vmShown" in owners and "const visible =" in owners
+    assert "if (visualMap.has(cur)) return visualMap.get(cur);" in owners
+    assert "clusterRoots.has(cur)" in owners
+    proj = src[src.index("function multilevelBuildStationProjection("):]
+    proj = proj[:proj.index("function multilevelRefreshStationProjection(")]
+    assert 'code: "PROJECTION_CLUSTER_NO_VISIBLE_EDGE"' in proj
+    assert "hasAuthorityProjection" in proj and "visibleGroupIds" in proj
+    render = src[src.index("function multilevelRenderPresentationFor("):]
+    render = render[:render.index("function multilevelRefreshStationProjection(")]
+    assert 'render_kind: "group", materialize_hint: true' in render
+    assert 'render_kind: "group-scaffold", materialize_hint: false' in render
+    assert "groups: admitted" not in render
