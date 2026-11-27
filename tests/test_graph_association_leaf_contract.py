@@ -601,3 +601,36 @@ def test_bootstrap_cluster_candidates_not_scene_gated() -> None:
     assert 'render_kind: "group", materialize_hint: true' in render
     assert 'render_kind: "group-scaffold", materialize_hint: false' in render
     assert "groups: admitted" not in render
+
+def test_cluster_jump_preview_type_triggered_not_leaf() -> None:
+    """记录30：cluster 预览按 SCENE 节点 kind=cluster/group 触发，不是 leaf 判断、无 id 特例。"""
+    src = _src()
+    assert "function openGraphClusterJumpPreview(groupId)" in src
+    fn = src[src.index("function openGraphClusterJumpPreview("):]
+    fn = fn[:fn.index("// ── task-389")]
+    assert 'kind === "cluster"' in fn
+    assert 'drawKind === "group"' in fn or 'renderKind === "group"' in fn
+    for bad in ("isLeaf", "leaf", "kp-aur", "grp:aur", "node-001"):
+        assert bad not in fn, bad
+    # groupClick：站内点击先返回，站外先 preview 再 enter
+    click = src[src.index('renderer.on("groupClick"'):]
+    click = click[:click.index('renderer.on("backgroundGhostClick"')]
+    back_idx = click.index("backMultilevelView")
+    preview_idx = click.index("openGraphClusterJumpPreview(group_id)")
+    enter_idx = click.index("setTimeout(() => enterMultilevelGroup(group_id)")
+    assert back_idx < preview_idx < enter_idx
+
+
+def test_cluster_jump_preview_authoritative_members_and_empty() -> None:
+    """小窗候选来自 VM/contain 权威；空成员显示“无可展开成员”而不是空白。"""
+    src = _src()
+    fn = src[src.index("function openGraphClusterJumpPreview("):]
+    fn = fn[:fn.index("// ── task-389")]
+    assert "multilevelGroupAuthority(entry, gid)" in fn
+    assert "authority.members" in fn
+    assert "multilevelCanonicalName(id)" in fn
+    assert "presentation.files?.[id]" in fn
+    assert "无可展开成员" in fn
+    assert "showLinkPanel(anchor, title, candidates)" in fn
+    # 不把 presentation group.member_ids 当权威
+    assert "member_ids" not in fn

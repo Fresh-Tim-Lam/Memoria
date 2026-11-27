@@ -1891,6 +1891,63 @@ async function call(fn, ...args) {
     return true;
   }
 
+  /**
+   * 记录30：cluster 节点点击的跳转小窗。只有 renderer 场景节点类型为 cluster/group 才打开；
+   * 不是 leaf 判断、无 id 特例。成员来自当前站 VM/contain 权威（presentation.files/names 只做文档映射）。
+   */
+  function openGraphClusterJumpPreview(groupId) {
+    const gid = String(groupId || "");
+    if (!gid) return false;
+    const renderer = state.graphMultilevel?.mounted?.renderer;
+    const sceneId = `group:${gid}`;
+    const node = renderer?.getNode?.(sceneId) || renderer?.getNode?.(gid) || null;
+    if (!node) return false;
+    const kind = String(node.kind || "");
+    const drawKind = String(node.drawKind || "");
+    const renderKind = String(node.renderKind || node.render_kind || "");
+    const isCluster = kind === "cluster" || drawKind === "group" || renderKind === "group";
+    if (!isCluster) return false;
+    const drill = state.graphMultilevel?.drill;
+    const entry = drill?.stack?.[drill.stack.length - 1] || null;
+    const authority = multilevelGroupAuthority(entry, gid);
+    const presentation = state.graphMultilevel?.presentation || {};
+    const title = String(node.label || "").trim() || "簇";
+    const candidates = [...authority.members].map((memberId) => {
+      const id = String(memberId);
+      return {
+        requested_id: id,
+        kp_id: id,
+        file: presentation.files?.[id] || null,
+        name: multilevelCanonicalName(id),
+        range_ok: false,
+        source: "graph-cluster",
+        group_id: gid,
+      };
+    });
+    if (!candidates.length) {
+      candidates.push({
+        requested_id: "", kp_id: "", file: null, name: "无可展开成员",
+        range_ok: false, source: "graph-cluster-empty", group_id: gid, disabled: true,
+      });
+    }
+    const host = $("#graph-2d-multilevel-root") || $("#graph-2d-root") || document.body;
+    const canvas = host.querySelector("canvas") || host;
+    const rect = canvas.getBoundingClientRect();
+    if (!state.linkPanelPrefs) {
+      state.linkPanelPrefs = { x: null, y: null, w: null, h: null, mode: "preview", pinned: false };
+    }
+    const anchor = {
+      getBoundingClientRect: () => rect,
+      setAttribute: () => {},
+      removeAttribute: () => {},
+      contains: () => false,
+      focus: () => {},
+      __graphClusterId: gid,
+    };
+    showLinkPanel(anchor, title, candidates);
+    return true;
+  }
+
   // ── task-389：group 下钻视图 + 返回上一位置 ─────────────────────────────
   function multilevelGroupMembers(presentation, groupId) {
     const groups = Array.isArray(presentation?.groups) ? presentation.groups : [];
@@ -4107,6 +4164,8 @@ async function call(fn, ...args) {
           backMultilevelView({ anchorNodeId: `group:${String(group_id)}` });
           return;
         }
+        // 记录30：cluster 节点先按类型打开簇内容小窗，再进入深一层视图。
+        openGraphClusterJumpPreview(group_id);
         // 点击瞬间先切成样式 B，再进入子图；让“点击 → 进入”有可见的状态变化
         state.graphMultilevel.mounted.renderer.selectGroup?.(group_id);
         window.setTimeout(() => enterMultilevelGroup(group_id), 160);
