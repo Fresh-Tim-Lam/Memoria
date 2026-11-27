@@ -761,6 +761,11 @@ try {
         ids: [...r.getPositions().keys()].sort(),
         collapsed: [...(r._collapsedGroups || [])],
         texts,
+        groups: (r._groups || []).map((g) => ({
+          id: g.group_id, members: (g.member_ids || []).length,
+          render_kind: g.render_kind, materialize_hint: g.materialize_hint,
+        })),
+        expandAll: !!r._expandAll,
       };
     })()`);
     await cdp.evalJS(`(() => { const r=window.MemoriaApp.state.graphMultilevel.mounted.renderer; r.setExpandAll(false); return true; })()`);

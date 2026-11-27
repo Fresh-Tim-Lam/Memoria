@@ -967,6 +967,73 @@ function run() {
     r.dispose();
   });
 
+  // ── 18. rev66：通用 group 元数据 render_kind / materialize_hint 消费 ───────────
+  check("group_render_kind_and_materialize_hint_are_generic", () => {
+    const host = makeHost();
+    const box = container();
+    const vm = {
+      nodes: [
+        { id: "kp-a", kind: "kp", role: "member", presence: "shown", label: "A" },
+        { id: "kp-e", kind: "kp", role: "member", presence: "shown", label: "E" },
+      ],
+      edges: [],
+    };
+    const presentation = {
+      degrees: { "kp-a": 0, "kp-e": 0 },
+      names: {},
+      groups: [
+        {
+          group_id: "demo:GROUP_A", label: "A", member_ids: ["kp-a"], container: true,
+          render_kind: "group", materialize_hint: true, x: 80, y: 100,
+        },
+        {
+          group_id: "demo:SCAFFOLD_B", label: "B", member_ids: [], container: true,
+          empty_container: true, render_kind: "group-scaffold", materialize_hint: true, x: 200, y: 160,
+        },
+        {
+          group_id: "demo:ISOLATED_C", label: "C", member_ids: [], container: true,
+          empty_container: true, render_kind: "group-scaffold", x: 300, y: 220,
+        },
+        {
+          group_id: "demo:PROJECTION_D", label: "D", member_ids: [], container: true,
+          render_kind: "group", materialize_hint: true, x: 360, y: 260,
+        },
+        {
+          group_id: "demo:HIDDEN_E", label: "E", member_ids: ["kp-e"], container: true,
+          materialize_hint: false, x: 420, y: 300,
+        },
+      ],
+      links: [{ source: "group:demo:GROUP_A", target: "group:demo:SCAFFOLD_B", kind: "structure" }],
+    };
+    const r = new Adapter.Renderer2D(box, { host, presentation, animateForce: false });
+    r.render(box, vm);
+
+    const a = r.getNode("group:demo:GROUP_A");
+    assert.ok(a, "有 shown VM 成员的 group 必须正常物化");
+    assert.strictEqual(a.hitPolicy, "drill", "权威成员 group 必须可下钻");
+    assert.strictEqual(a.renderKind, "group");
+
+    const b = r.getNode("group:demo:SCAFFOLD_B");
+    assert.ok(b, "group↔group 链上的 group-scaffold 空容器保留视觉脚手架");
+    assert.strictEqual(b.hitPolicy, "none", "scaffold 不得命中/下钻");
+    assert.strictEqual(b.renderKind, "group-scaffold");
+
+    assert.strictEqual(r.getNode("group:demo:ISOLATED_C"), null, "孤立 group-scaffold 空容器不得物化");
+
+    const d = r.getNode("group:demo:PROJECTION_D");
+    // PROJECTION_D 的 materialize_hint=true + render_kind=group 是权威投影依据；允许正常下钻。
+    assert.ok(d, "明确权威投影 group 应正常物化");
+    assert.strictEqual(d.hitPolicy, "drill");
+
+    assert.strictEqual(r.getNode("group:demo:HIDDEN_E"), null, "materialize_hint=false 必须不物化");
+    const groupIds = new Set(r.getGroups().map((g) => g.group_id));
+    assert.ok(!groupIds.has("demo:HIDDEN_E"), "materialize_hint=false 不得进入 group statistics");
+    assert.ok(!groupIds.has("demo:ISOLATED_C"), "孤立 scaffold 不得进入 group statistics");
+    assert.strictEqual(r.lastRender.groupScaffolds, 1);
+    assert.strictEqual(r.lastRender.groupMaterializeSkipped, 2);
+    r.dispose();
+  });
+
   console.log(JSON.stringify({
     suite: "render_scene",
     results,

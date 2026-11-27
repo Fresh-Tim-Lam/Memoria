@@ -2247,19 +2247,62 @@ async function call(fn, ...args) {
       }
       return cls;
     });
+    const visibleGroupIds = new Set();
     for (const cluster of clusters) {
       const hasProjected = edges.some((e) => e.src === cluster.visualId || e.tgt === cluster.visualId);
-      if (!hasProjected) diagnostics.push({
+      cluster.hasAuthorityProjection = hasProjected;
+      cluster.materialized = hasProjected;
+      if (hasProjected) visibleGroupIds.add(cluster.visualId);
+      else diagnostics.push({
         code: "PROJECTION_CLUSTER_NO_VISIBLE_EDGE",
         cluster: cluster.visualId,
         clusterVmId: cluster.clusterVmId,
-        detail: "visible cluster has no shown non-contain member edge to project",
+        materialize: false,
+        detail: "visible cluster has no shown non-contain member edge to project; hidden by admission",
       });
     }
     return {
       stationId: entry?.groupId ? `group:${String(entry.groupId)}` : null,
       ownerOf: owners.ownerOf, edges, visualLinks, clusters, diagnostics,
+      visibleGroupIds, hiddenGroupIds: clusters.filter((c) => !c.materialized).map((c) => c.visualId),
       returnChannel: entry?.returnChannel || null,
+    };
+  }
+
+  /**
+   * rev66（记录30）：只把“有权威关系投影边”的簇喂给 renderer；孤立簇 materialize=false，
+   * 不进 pick/统计；结构诊断保留。presentation groups 仅视觉，不碰 VM/_edgeList。
+   */
+  function multilevelRenderPresentationFor(entry, projection) {
+    const groups = Array.isArray(entry?.presentation?.groups) ? entry.presentation.groups : [];
+    const visible = projection?.visibleGroupIds instanceof Set ? projection.visibleGroupIds : null;
+    if (!visible) {
+      return { ...(entry?.presentation || {}), links: [...(entry?.presentation?.links || []), ...(projection?.visualLinks || [])],
+        projection_hidden_clusters: [] };
+    }
+    // 记录30：不直接过滤 presentation.groups（会误删脚手架）；给 renderer 打通用元数据。
+    const annotated = groups.map((g) => {
+      if (!g?.container) return g;
+      const visual = `group:${String(g?.group_id)}`;
+      const hasAuthorityProjection = !!visible && visible.has(visual);
+      const isEmptyScaffold = !(g.member_ids || []).length;
+      if (hasAuthorityProjection) {
+        return { ...g, render_kind: "group", materialize_hint: true };
+      }
+      if (isEmptyScaffold) {
+        return { ...g, render_kind: "group-scaffold", materialize_hint: false };
+      }
+      return { ...g, render_kind: "group", materialize_hint: false };
+    });
+    const links = [...(entry?.presentation?.links || []), ...(projection?.visualLinks || [])];
+    return {
+      ...(entry?.presentation || {}),
+      groups: annotated,
+      links,
+      projection_hidden_clusters: visible
+        ? groups.filter((g) => g?.container && !visible.has(`group:${String(g?.group_id)}`))
+          .map((g) => `group:${String(g?.group_id)}`)
+        : [],
     };
   }
 
@@ -2274,8 +2317,8 @@ async function call(fn, ...args) {
     const projection = multilevelBuildStationProjection(entry);
     entry.stationProjection = projection;
     g.stationProjection = projection;
-    const links = [...(entry.presentation?.links || []), ...(projection.visualLinks || [])];
-    mounted.setPresentation({ ...(entry.presentation || {}), links });
+    mounted.setPresentation(multilevelRenderPresentationFor(entry, projection));
+    // 只喂元数据给 renderer；组物化/骨架/展开由 renderer owner 统一消费，app 不做 sync 重排。
     mounted.renderer._draw?.();
     return projection;
   }
@@ -2373,10 +2416,10 @@ async function call(fn, ...args) {
     const stationProjection = entry.stationProjection || multilevelBuildStationProjection(entry);
     entry.stationProjection = stationProjection;
     g.stationProjection = stationProjection;
-    const projectionLinks = stationProjection.visualLinks || [];
-    const renderPresentation = projectionLinks.length
-      ? { ...entry.presentation, links: [...(entry.presentation?.links || []), ...projectionLinks] }
-      : entry.presentation;
+    const renderPresentation = multilevelRenderPresentationFor(entry, stationProjection);
+    // 把 renderer 元数据留在当前站 presentation 上，后续任何 setPresentation 不会丢 metadata。
+    entry.presentation = renderPresentation;
+    g.presentation = renderPresentation;
     mounted.setPresentation(renderPresentation);
     mounted.setFocusNode(entry.focusNodeId || null);
     if (typeof window !== "undefined" && typeof window.setTimeout === "function") {

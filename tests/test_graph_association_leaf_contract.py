@@ -554,6 +554,15 @@ def test_fx_projection_groups_invariance() -> None:
     # 投影不写 VM/_edgeList：只在 apply 时合并 renderer presentation links
     assert "g.stationProjection = stationProjection;" in src
     assert "renderPresentation" in src
+    # 记录30：不直接过滤 groups；用 render_kind/materialize_hint 让 renderer 准入
+    render = src[src.index("function multilevelRenderPresentationFor("):]
+    render = render[:render.index("function multilevelRefreshStationProjection(")]
+    assert "groups: admitted" not in render
+    assert 'render_kind: "group", materialize_hint: true' in render
+    assert 'render_kind: "group-scaffold", materialize_hint: false' in render
+    assert "materialize_hint: false" in render
+    assert "!visible.has(`group:${String(g?.group_id)}`)" in render
+    assert "projection_hidden_clusters" in render
 
 
 def test_fx_projection_no_id_demo_special() -> None:

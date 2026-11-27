@@ -253,4 +253,18 @@ def test_hover_highlight_is_separate_overlay_and_has_exit_logic() -> None:
     assert "const lineWidth = edge.type === \"extend\" ? 2.4 : VISUAL.edgeWidth;" in src
 
 
+def test_group_render_kind_and_materialize_hint_are_generic() -> None:
+    """rev66：renderer 只消费 app 提供的通用 group 元数据，不硬编码 group 类型/id。"""
+    src = RENDERER.read_text(encoding="utf-8")
+    assert 'render_kind: g.render_kind == null ? "" : String(g.render_kind)' in src
+    assert 'materialize_hint: typeof g.materialize_hint === "boolean" ? g.materialize_hint : null' in src
+    assert "g.materialize_hint !== false" in src
+    assert "hasProjectionAuthority" in src
+    assert "materialize_hint === false" in src
+    assert "scaffoldCandidate" in src
+    assert "group-scaffold" in src
+    assert "L_ASSOC" not in src
+    assert 'render_kind: "group",' not in src
+
+
 

@@ -204,9 +204,11 @@
         presentation_only: true,
         container: g.container === true,
         empty_container: g.empty_container === true,
-        // 2026-11-26：presentation group 的物化由 VM 权威成员 + group-group 结构链决定；
-        // render_kind 供 RenderScene/painter 通用消费，禁止按具体 group id 特判。
-        render_kind: "group",
+        // rev66：通用 presentation group 元数据；由 app 提供，renderer 只消费，不硬编码类型。
+        // render_kind: "group" | "group-scaffold" | ""（未提供）
+        // materialize_hint: true | false | null（未提供）
+        render_kind: g.render_kind == null ? "" : String(g.render_kind),
+        materialize_hint: typeof g.materialize_hint === "boolean" ? g.materialize_hint : null,
         // task-391 rev26：presentation 固定初值（空容器排布）；渲染后仍可被力/拖拽移动。
         x: Number.isFinite(Number(g.x)) ? Number(g.x) : null,
         y: Number.isFinite(Number(g.y)) ? Number(g.y) : null,
@@ -1027,17 +1029,31 @@
         ...g,
         member_ids: g.member_ids.filter((id) => shown.has(id)),
       })).filter((g) => g.member_ids.length > 0 || g.container);
-      // 2026-11-26：presentation group 的 materialize 依据（不写任何具体 group id）：
-      // - 有 shown 的 VM 成员 ⇒ 正常 materialize；
-      // - 空容器只有通过 presentation group↔group structure/container 链挂到
-      //   已 materialize 的组时，才保留为不可命中的视觉脚手架；孤立空容器直接 materialize=false。
+      // rev66：presentation group 的 materialize 通用依据（不写任何具体 group id）：
+      // - materialize_hint === false ⇒ 永不物化（不 pick/不 stats）；
+      // - 有 shown VM 成员，或 app 明确 materialize_hint=true + render_kind=group ⇒ 正常可下钻；
+      // - 空容器 render_kind=group-scaffold（以及无元数据的 legacy 空容器）只有通过
+      //   group↔group structure/container 链挂到已物化组时，才保留为不可命中脚手架；
+      // - 孤立空组继续不物化。
       const groupLinks = this._presentationGroupLinks();
-      const materialized = new Set(rawGroups.filter((g) => g.member_ids.length > 0).map((g) => g.group_id));
+      const eligible = rawGroups.filter((g) => g.materialize_hint !== false
+        // rev66：空 group-scaffold 的 materialize_hint=false 表示“非权威、仅按链保留”，
+        // 不能直接丢弃；是否物化由下方 group↔group 链判定。
+        || (g.render_kind === "group-scaffold" && g.member_ids.length === 0));
+      const hasProjectionAuthority = (g) => g.materialize_hint === true
+        && g.render_kind !== "group-scaffold";
+      const materialized = new Set(
+        eligible.filter((g) => g.member_ids.length > 0 || hasProjectionAuthority(g))
+          .map((g) => g.group_id)
+      );
+      const scaffoldCandidate = (g) => g.render_kind === "group-scaffold"
+        || (!g.render_kind && g.empty_container);
       let changed = true;
       while (changed) {
         changed = false;
-        for (const g of rawGroups) {
-          if (materialized.has(g.group_id) || g.member_ids.length > 0) continue;
+        for (const g of eligible) {
+          if (materialized.has(g.group_id)) continue;
+          if (!scaffoldCandidate(g)) continue;
           if (groupLinks.some(([a, b]) => (a === g.group_id && materialized.has(b))
             || (b === g.group_id && materialized.has(a)))) {
             materialized.add(g.group_id);
@@ -1049,7 +1065,8 @@
       this._groups = rawGroups
         .filter((g) => materialized.has(g.group_id))
         .map((g) => {
-          const scaffold = g.member_ids.length === 0;
+          const normalAuthority = g.member_ids.length > 0 || hasProjectionAuthority(g);
+          const scaffold = !normalAuthority;
           return {
             ...g,
             materialize: true,
@@ -2726,7 +2743,10 @@
         ctx.font = VISUAL.labelFont;
         ctx.textAlign = "center";
         ctx.textBaseline = "top";
+        const drawnLabelTexts = new Set();
         for (const it of visible) {
+          const labelTextValue = String(it.text);
+          if (this._expandAll && drawnLabelTexts.has(labelTextValue)) continue;
           const node = this._nodeById.get(it.id);
           const hovered = it.id === this._hoverId;
           const highlighted = it.id === this._highlightId;
@@ -2743,8 +2763,41 @@
           else if (node && node.range_ok === false) ctx.fillStyle = VISUAL.labelInvalid;
           else ctx.fillStyle = VISUAL.label;
           ctx.fillText(it.text, tx, ty);
-          if (labelDim && "globalAlpha" in ctx) ctx.globalAlpha = 1;
+          drawnLabelTexts.add(String(it.text));          if (labelDim && "globalAlpha" in ctx) ctx.globalAlpha = 1;
           calls.labels += 1;
+        }
+        // rev66：全展开时容器节点不再作为 RenderNode，但 presentation container 仍保留
+        // 唯一的容器标签（非命中装饰），避免同一容器出现两个表达或完全丢失。
+        if (this._expandAll) {
+          // 全展开时 app 可能把容器标为 materialize_hint=false（不生成可命中簇节点）；
+          // 容器标签仍从原始 presentation 取一次，作为非命中装饰保留，不能因此丢表达。
+          const expandedLabelGroups = normalizeGroups(this._presentation)
+            .filter((g) => g.container && (g.member_ids || []).length > 0);
+          const drawnGroupIds = new Set((this._groups || []).map((g) => g.group_id));
+          for (const group of expandedLabelGroups) {
+            if (drawnGroupIds.has(group.group_id)) continue;
+            if (this._collapsedGroups.has(group.group_id)) continue;
+            const xs = [];
+            const ys = [];
+            for (const memberId of group.member_ids) {
+              const sn = this._scene.get(String(memberId));
+              if (!sn || hidden.has(String(memberId))) continue;
+              xs.push(sn.x);
+              ys.push(sn.y);
+            }
+            const x = xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : Number(group.x);
+            const y = ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : Number(group.y);
+            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+            const text = String(group.label || group.group_id);
+            if (drawnLabelTexts.has(text)) continue;
+            drawnLabelTexts.add(text);
+            ctx.lineWidth = VISUAL.labelHaloWidth;
+            ctx.strokeStyle = VISUAL.halo;
+            if (ctx.strokeText) ctx.strokeText(text, x, y);
+            ctx.fillStyle = VISUAL.label;
+            ctx.fillText(text, x, y);
+            calls.labels += 1;
+          }
         }
       }
       if (applyCamera && ctx.restore) ctx.restore();
