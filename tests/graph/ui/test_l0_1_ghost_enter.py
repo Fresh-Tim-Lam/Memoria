@@ -78,6 +78,15 @@ def test_l0_1_enter_group_keeps_background_ghost() -> None:
     shutil.rmtree(cfg_dir, ignore_errors=True)
     work_kb.parent.mkdir(parents=True, exist_ok=True)
     cfg_dir.mkdir(parents=True, exist_ok=True)
+    # 2026-12-16（0.4.19）：本测试只验折叠簇→子图 backgroundGhost，不是"首次启动引导"。
+    # 应用现在会在「base_url 为空」时于首屏 ready 后弹原生 <dialog>（model-setup）；它作为 modal 把背景置为
+    # inert，真实 CDP 点击会被弹窗/遮罩吞掉（本测试开头"侧栏折叠则点按钮展开"的点击会被吞 ⇒ 侧栏宽度 0
+    # ⇒ 图谱宿主 0 宽 ⇒ renderer 永远没有 positions）。
+    # 按「base_url 存在但无 key（本地模型）」预置 agent.json ⇒ 按产品规则不弹窗（不关/不改产品逻辑）。
+    (cfg_dir / "agent.json").write_text(
+        json.dumps({"base_url": "http://127.0.0.1:9/v1"}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
     raw_out.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(DEMO_KB, work_kb)
     os.environ["MEMORIA_CONFIG_DIR"] = str(cfg_dir)

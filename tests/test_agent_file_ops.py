@@ -656,7 +656,11 @@ def test_propose_tool_documents_file_ops(kb: Path) -> None:
         )
     )
     assert result.is_error is False, result.content
-    assert result.content.startswith("**已写入**")  # 写机制放开后：一次调用即落盘
+    # WP2 plan-only：propose 只生成待人工确认提案，不落事实库。
+    assert "未写入知识库" in result.content
+    assert "proposal_id" in result.content
+    assert "human_confirm_required" in result.content
+    assert not (kb / "new.md").exists()
 
 
 def test_create_file_rpc_round_trip(kb: Path, api: UIAPI) -> None:

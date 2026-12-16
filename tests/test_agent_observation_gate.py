@@ -102,33 +102,42 @@ def test_write_without_reading_is_rejected_and_nothing_is_written(kb: Path) -> N
 
 
 def test_read_then_write_passes(kb: Path) -> None:
+    before = (kb / "notes" / "a.md").read_text(encoding="utf-8")
     assert invoke(kb, "read_document", path="notes/a.md").is_error is False
 
     result = write(kb, [body_edit()])
 
+    # WP2 plan-only：过观察闸并生成提案；事实库不落盘。
     assert result.is_error is False, result.content
-    assert "改写后的正文。" in (kb / "notes" / "a.md").read_text(encoding="utf-8")
+    assert "未写入知识库" in result.content
+    assert "human_confirm_required" in result.content
+    assert (kb / "notes" / "a.md").read_text(encoding="utf-8") == before
 
 
 def test_read_kp_also_counts_as_an_observation(kb: Path) -> None:
     """`read_kp` 给的是该文件的正文片段 ⇒ 也算"看过这个文件"（本地口径，见模块头偏差 ③）。"""
+    # 预置一个 KP（sidecar）以便 read_kp 读取；propose 本身不再直接建点。
+    sidecar_dir = kb / ".memoria" / "sidecars" / "notes"
+    sidecar_dir.mkdir(parents=True, exist_ok=True)
+    (sidecar_dir / "a.memoria.yaml").write_text(
+        "knowledge_points:\n"
+        "  - id: first\n"
+        "    name: 第一段\n"
+        "    range:\n"
+        "      start:\n"
+        "        line: 3\n"
+        "      end:\n"
+        "        line: 3\n",
+        encoding="utf-8",
+    )
     assert invoke(kb, "read_document", path="notes/a.md").is_error is False
-    # 建一个 KP 才能用 read_kp 读它
-    assert write(kb, [
-        {
-            "op": "upsert_kp",
-            "op_id": "o1",
-            "file": "notes/a.md",
-            "kp_id": "first",
-            "name": "第一段",
-            "range": {"start": {"line": 3}, "end": {"line": 3}},
-        }
-    ]).is_error is False
 
     observation.clear(str(kb))  # 清掉"读过"的证据，只留 read_kp 这条路
     assert invoke(kb, "read_kp", id="first").is_error is False
 
-    assert write(kb, [body_edit()]).is_error is False, "read_kp 之后应当放行"
+    result = write(kb, [body_edit()])
+    assert result.is_error is False, "read_kp 之后应当放行"
+    assert "未写入知识库" in result.content
 
 
 # ── ③ 读后被改 ────────────────────────────────────────────────────────────────
@@ -165,7 +174,8 @@ def test_reading_a_missing_path_authorizes_a_guarded_create(kb: Path) -> None:
     result = write(kb, [{"op": "create_file", "op_id": "o1", "file": "notes/new.md", "body": "# 新文件\n"}])
 
     assert result.is_error is False, result.content
-    assert (kb / "notes" / "new.md").is_file()
+    assert "未写入知识库" in result.content
+    assert not (kb / "notes" / "new.md").exists(), "plan-only 不落盘"
 
 
 def test_editing_a_path_observed_absent_is_not_found(kb: Path) -> None:
@@ -193,7 +203,8 @@ def test_create_file_needs_no_prior_read(kb: Path) -> None:
     result = write(kb, [{"op": "create_file", "op_id": "o1", "file": "notes/fresh.md", "body": "# 全新\n"}])
 
     assert result.is_error is False, result.content
-    assert (kb / "notes" / "fresh.md").is_file()
+    assert "未写入知识库" in result.content
+    assert not (kb / "notes" / "fresh.md").exists()
 
 
 def test_mixed_batch_requires_reading_only_the_edited_file(kb: Path) -> None:
@@ -225,7 +236,8 @@ def test_writes_to_a_file_created_in_the_same_batch_are_allowed(kb: Path) -> Non
         },
     ])
     assert result.is_error is False, result.content
-    assert (kb / "notes" / "fresh.md").is_file()
+    assert "未写入知识库" in result.content
+    assert not (kb / "notes" / "fresh.md").exists(), "plan-only 不落盘"
 
 
 def test_deleting_a_file_created_in_the_same_batch_is_rejected_by_the_plan_not_the_gate(kb: Path) -> None:
@@ -310,33 +322,31 @@ def test_gate_reports_stale_when_the_file_disappears(kb: Path) -> None:
 
 
 def test_our_own_write_refreshes_the_observation(kb: Path) -> None:
-    """**写成功会刷新观察版本**（上游 `fs/observed` 同口径）：不刷新的话模型改完接着改会撞自己造成的 STALE。"""
+    """WP2 plan-only：propose 不落盘 ⇒ 不刷新观察版本；同一观察可连续生成 proposal，外部改动仍拦。"""
     assert invoke(kb, "read_document", path="notes/a.md").is_error is False
 
     first = write(kb, [body_edit("第一次改。")])
     assert first.is_error is False, first.content
-    # **不重读**直接再改同一文件：应当放行（观察已被我们自己的写刷新到新版本）；`expect` 按新内容给
-    second = write(kb, [body_edit("第二次改。", expect="第一次改。")])
+    assert "未写入知识库" in first.content
+    # 模拟旧链路的“不重读继续改”：因为磁盘未变，第二次仍针对原始内容，应继续放行
+    second = write(kb, [body_edit("第二次改。", expect="第一段。")])
     assert second.is_error is False, second.content
-    assert "第二次改。" in (kb / "notes" / "a.md").read_text(encoding="utf-8")
-    # 外部改动依然拦得住（刷新的是"我们自己写后的版本"，不是"放行一切"）
+    assert "第一段。" in (kb / "notes" / "a.md").read_text(encoding="utf-8")
+    assert "第二次改。" not in (kb / "notes" / "a.md").read_text(encoding="utf-8")
+    # 外部改动依然拦得住
     (kb / "notes" / "a.md").write_text("外部把内容换掉了。\n", encoding="utf-8")
-    assert write(kb, [body_edit("第三次改。", expect="第二次改。")]).output.code == observation.CODE_STALE_VERSION
+    assert write(kb, [body_edit("第三次改。", expect="第二段。")]).output.code == observation.CODE_STALE_VERSION
 
 
 def test_two_writes_in_the_same_second_do_not_collide(kb: Path) -> None:
-    """连写三批**不撞**批次目录（原先 txid 写死 `-01` ⇒ `WRITE_FAILED (backup_failed)：批次已存在`）。
-
-    断言只看**真正的那个不变量**（三个批次目录互不相同），**不看**"三批落在同一秒"——
-    那取决于墙钟（跑满全量套件时这三笔完全可能跨秒，2026-09-22 实测到过一次假失败）。
-    """
+    """连续三批 proposal 的 proposal_id/目录互不相同（plan-only 不再产生 apply 批次目录）。"""
     assert invoke(kb, "read_document", path="notes/a.md").is_error is False
     first = write(kb, [body_edit("甲。")])
-    second = write(kb, [body_edit("乙。", expect="甲。")])
-    third = write(kb, [body_edit("丙。", expect="乙。")])
+    second = write(kb, [body_edit("乙。", expect="第一段。")])
+    third = write(kb, [body_edit("丙。", expect="第一段。")])
 
     for result in (first, second, third):
         assert result.is_error is False, result.content
-    stamps = sorted(name for name in os.listdir(session_dir(str(kb), SESSION)) if name[:8].isdigit())
-    assert len(stamps) == 3, stamps
-    assert len(set(stamps)) == 3, f"三批必须是三个不同目录（撞了就会缺一个）：{stamps}"
+    proposal_dirs = sorted(p for p in (kb / ".memoria" / "agent" / "proposals" / "graph").iterdir() if p.is_dir())
+    assert len(proposal_dirs) == 3, proposal_dirs
+    assert len(set(p.name for p in proposal_dirs)) == 3, f"三批必须是三个不同 proposal 目录：{proposal_dirs}"

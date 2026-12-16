@@ -214,23 +214,29 @@ def _upsert(kp_id: str, name: str, line: int = 3) -> list[dict]:
 
 
 def test_tool_receipt_reports_the_remaining_pre_existing_issues(kb: Path, service: DocumentService) -> None:
-    """写成功后回执要**如实列出**库里还剩的既有问题（新引入的已被闸门拦住 ⇒ 剩下的都是存量）。"""
+    """WP2 plan-only：回执是待确认提案（不写事实库）；库里既有问题保持原样，不被本批触碰。"""
     _write_sidecar(kb, _kp("broken", "残缺点", ("# A 文档", 1), None))
+    before_sidecar = load_sidecar_for_md(kb / "notes" / "a.md", str(kb))
 
     result = _invoke_write(kb, service, _upsert("fresh", "新点"))
 
     assert result.is_error is False, result.content
-    assert "**已写入**" in result.content
-    assert "**库里还有一些既有问题**" in result.content, "既有问题必须浮出来给模型看"
-    assert "kp_range_missing_snippet" in result.content
-    assert "与本批无关" in result.content and "**不要**因为这几条就重提本批" in result.content, "防误动作"
+    assert "未写入知识库" in result.content
+    assert "proposal_id" in result.content
+    assert "human_confirm_required" in result.content
+    assert "**已写入**" not in result.content
+    after_sidecar = load_sidecar_for_md(kb / "notes" / "a.md", str(kb))
+    assert after_sidecar == before_sidecar, "propose 不得改 sidecar/既有问题"
+    assert any(kp.get("id") == "broken" for kp in (after_sidecar or {}).get("knowledge_points") or [])
 
 
 def test_tool_receipt_stays_silent_when_nothing_is_left(kb: Path, service: DocumentService) -> None:
-    """库里没有既有问题时回执**逐字不多说**（只在真有存量时才加那一段）。"""
+    """库里没有既有问题时，proposal 回执不夹带“既有问题/已写入”字样，也不改 sidecar。"""
     result = _invoke_write(kb, service, _upsert("fresh", "新点"))
 
     assert result.is_error is False, result.content
-    assert "**已写入**" in result.content
+    assert "未写入知识库" in result.content
+    assert "proposal_id" in result.content
+    assert "**已写入**" not in result.content
     assert "既有问题" not in result.content
     assert validate_sidecar(load_sidecar_for_md(kb / "notes" / "a.md", str(kb)) or {}, REL, _lines(kb))["errors"] == []

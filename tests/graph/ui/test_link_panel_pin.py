@@ -68,6 +68,14 @@ def test_link_panel_new_panel_is_unpinned_and_closes_on_outside() -> None:
     cfg_dir.mkdir(parents=True, exist_ok=True)
     raw_out.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(DEMO_KB, work_kb)
+    # 2026-12-16（0.4.19）：本测试只验 link panel 的 pin/outside 语义，不是"首次启动引导"。
+    # 应用现在会在「base_url 为空」时于首屏 ready 后弹原生 <dialog>（model-setup）；它作为 modal 会把背景
+    # 置为 inert，真实 CDP 点击会被弹窗/遮罩吞掉（本测试之前因此 click 不到"预览"按钮 ⇒ 等 .-wikilink 超时）。
+    # 这里按「base_url 存在但无 key（本地模型）」预置 agent.json ⇒ 按产品规则不弹窗（不关/不改产品逻辑）。
+    (cfg_dir / "agent.json").write_text(
+        json.dumps({"base_url": "http://127.0.0.1:9/v1"}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
     # 模拟历史持久化：pinned=true 落在 ui-settings.linkPanel
     (cfg_dir / "ui-settings.json").write_text(
         json.dumps({

@@ -356,7 +356,12 @@ def test_propose_tool_documents_body_edit_ops(kb: Path) -> None:
         )
     )
     assert result.is_error is False, result.content
-    assert result.content.startswith("**已写入**")  # 写机制放开后：一次调用即落盘
+    # WP2 plan-only：propose 只生成待人工确认提案，不落事实库。
+    assert "未写入知识库" in result.content
+    assert "proposal_id" in result.content
+    assert "human_confirm_required" in result.content
+    before = (kb / "notes" / "a.md").read_text(encoding="utf-8")
+    assert "注意力机制是核心。" in before and "注意力机制是核心机制。" not in before
 
 
 # ── ⑥ 块级：`upsert_block`（§7 5.1 / 5.3 / 5.5；表格不做）────────────────────────────────

@@ -173,11 +173,11 @@
 ### 2.15 应用内对话：10 个 RPC、会话事实源、多轮续聊、长会话压缩、工具结果裁剪、会话标题、会话检索与「停止/删除/改名」（2026-09-17 落地，2026-09-18 增补 M1c、M1 收尾与用量统计，2026-09-19 增补 M2 压缩、裁剪、会话标题与会话检索工具，2026-09-20 增补会话改名）
 
 M1「对话」面板（**2026-09-17 第二轮起挂在右侧 `#-agent-dock`**，前端见 [01 篇 §2.4](./01-shell-and-layout.md)）共 10 个 RPC：
-**4 个为 2026-09-17 新增**（`presentation/api/ui.py:1183-1278`：`agent_get_config` 1177-1183、`agent_save_config` 1184-1193、`agent_ask_start` 1194-1213、`agent_ask_poll` 1214-1225），**2 个为 2026-09-18（M1c）新增的只读会话历史**（ui.py:1311-1381：`agent_sessions_list` 1258-1300、`agent_session_load` 1301-1328），
-**2 个为 2026-09-18（M1 收尾）新增**（`agent_ask_cancel` ui.py:1332-1339、`agent_session_delete` ui.py:1435-1452），
-**1 个为 2026-09-20（会话改名）新增**（`agent_session_rename` ui.py:1472-1506，历史行右键菜单的「重命名」；**追加**一条 `session/title`，最新者胜，见下行），
-**1 个为 2026-09-18（用量可视化）新增的只读用量统计**（`agent_usage_stats` ui.py:1528-1541，见 §2.17）；
-**行号重取说明（2026-09-20）**：`agent_session_rename` 插在 `agent_session_delete` 之后 ⇒ **`agent_usage_stats` 及其后的行号整体 +54**（`1368-1400` → `1422-1454`）；`agent_session_delete` 与更上方的方法**零漂移**（顺带按实读校正：`agent_session_delete` 旧记 `1329-1367`，实测 `def` 1329、末行 `}` 1365）。
+**4 个为 2026-09-17 新增**（`presentation/api/ui.py:1286-1381`：`agent_get_config` 1286-1292、`agent_save_config` 1293-1302、`agent_ask_start` 1303-1342、`agent_ask_poll` 1370-1381），**2 个为 2026-09-18（M1c）新增的只读会话历史**（ui.py:1414-1484：`agent_sessions_list` 1414-1456、`agent_session_load` 1457-1484），
+**2 个为 2026-09-18（M1 收尾）新增**（`agent_ask_cancel` ui.py:1382-1408、`agent_session_delete` ui.py:1485-1521），
+**1 个为 2026-09-20（会话改名）新增**（`agent_session_rename` ui.py:1522-1577，历史行右键菜单的「重命名」；**追加**一条 `session/title`，最新者胜，见下行），
+**1 个为 2026-09-18（用量可视化）新增的只读用量统计**（`agent_usage_stats` ui.py:1578-1610，见 §2.17）；
+**行号重取说明（2026-09-20；2026-12-16 再重取——proposal RPC 追加后现行行号见上）**：`agent_session_rename` 插在 `agent_session_delete` 之后 ⇒ **`agent_usage_stats` 及其后的行号整体 +54**（`1368-1400` → `1422-1454`）；`agent_session_delete` 与更上方的方法**零漂移**（顺带按实读校正：`agent_session_delete` 旧记 `1329-1367`，实测 `def` 1329、末行 `}` 1365）。
 除下表中 `agent_ask_start` 的**追加可选参数**（`session_id`）、`agent_ask_poll` 的**追加字段**（`cancelled`）、
 `agent_sessions_list` 的**追加字段**（`capped`）、`loop/end.usage` 的**追加字段**（三个 cache 字段，见 §2.17）外，
 **未改任何既有方法的语义与签名**；`save_ui_settings` 新增顶层 `agent` 段（非本表 RPC）。
@@ -293,7 +293,7 @@ M1「对话」面板（**2026-09-17 第二轮起挂在右侧 `#-agent-dock`**，
 `{prompt_tokens, completion_tokens, total_tokens, estimated, cache_read_tokens, cache_write_tokens, cache_miss_tokens}`
 （前 4 键既有，后 3 键本轮起随 `loop/end` 与 `agent_ask_poll.usage` 一并返回；`AskResult` 的公开字段未改）。另有一个**兄弟键 `model`**（不在 `usage` 内）：2026-09-20 起 `loop/end.data.model` 记**本轮实际使用的模型**（`loop.py:404`），消费者是「模型切换告知」与将来的逐轮成本归属；旧读者忽略未知键即可（payload 只增不改）。
 
-**4) RPC `agent_usage_stats`**（ui.py:1528-1541）—— **只读**，见 §2.15 表；
+**4) RPC `agent_usage_stats`**（ui.py:1578-1610）—— **只读**，见 §2.15 表；
 实现是 `services/agent/usage_report.py::usage_stats()`，与 CLI 报告脚本同一份口径。
 
 **5) 报告脚本** `scripts/benchmark/usage/report_usage.py`（目录与命名对齐 `scripts/benchmark/graph/`，README 中文单语）

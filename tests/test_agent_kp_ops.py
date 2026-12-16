@@ -362,7 +362,8 @@ def test_propose_tool_documents_the_three_new_ops(kb: Path) -> None:
 
 
 def test_kp_ops_round_trip_through_the_real_tool(kb: Path) -> None:
-    """先读（过读后写闸）⇒ 一批里"删一个 KP + 连一条纯边" ⇒ 回执是「已写入」、盘上真的变了。"""
+    """先读（过读后写闸）⇒ 一批里"删一个 KP + 连一条纯边" ⇒ WP2 plan-only：只生成提案，不落事实库。"""
+    before_sidecar = load_sidecar_for_md(str(kb / "notes" / "a.md"), str(kb)) or {}
     read = _invoke(kb, "read_document", path="notes/a.md")
     assert read.is_error is False, read.content
 
@@ -374,17 +375,22 @@ def test_kp_ops_round_trip_through_the_real_tool(kb: Path) -> None:
         ],
     )
     assert written.is_error is False, written.content
-    assert written.content.startswith("**已写入**"), written.content
+    assert "未写入知识库" in written.content
+    assert "proposal_id" in written.content
+    assert "human_confirm_required" in written.content
     sidecar = load_sidecar_for_md(str(kb / "notes" / "a.md"), str(kb)) or {}
-    assert [kp.get("id") for kp in sidecar.get("knowledge_points") or []] == ["a-kp"]
-    assert [(e.get("source_id"), e.get("targets")) for e in sidecar.get("edges") or []] == [("a-kp", ["b-kp"])]
+    assert sidecar == before_sidecar, "plan-only propose 不得改 sidecar"
 
 
 def test_rename_kp_skips_the_read_gate_through_the_real_tool(kb: Path) -> None:
-    """它**没有 `file` 字段** ⇒ 读后写闸天然不覆盖（闸按 `file` 收集目标）；它的闸是审批卡 + 收尾规矩。"""
+    """它**没有 `file` 字段** ⇒ 读后写闸天然不覆盖（闸按 `file` 收集目标）；WP2 下只生成提案，不落盘。"""
+    before_b = (kb / "notes" / "b.md").read_text(encoding="utf-8")
     written = _invoke(
         kb, PROPOSE_TOOL_NAME, intent="全库改 id",
         ops=[{"op": "rename_kp", "op_id": "o1", "old_id": "a-kp", "new_id": "a-core"}],
     )
     assert written.is_error is False, written.content
-    assert "[[a-core|a-kp]]" in (kb / "notes" / "b.md").read_text(encoding="utf-8")
+    assert "未写入知识库" in written.content
+    assert "human_confirm_required" in written.content
+    assert (kb / "notes" / "b.md").read_text(encoding="utf-8") == before_b
+    assert "[[a-kp]]" in before_b

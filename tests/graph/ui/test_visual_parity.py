@@ -55,11 +55,29 @@ def test_renderer_visual_constants_match_addendum() -> None:
 
 
 def test_presentation_wiring_not_in_vm() -> None:
-    """degree 只能经 Presentation 元数据进 Renderer；VM 白名单无 degree。"""
+    """degree 只能经 Presentation 元数据进 Renderer；VM 白名单无 degree。
+
+    2026-12-16（0.4.19）：app.js 的 renderer presentation 改为**统一经 `multilevelRenderPresentationFor(entry, projection)`
+    投影包装后再 `setPresentation`**（rev66/rev67：把 stationProjection 的 groups 标注 / visualLinks / hidden clusters
+    作为通用 metadata 带给 renderer，且后续任何 setPresentation 不会丢 metadata）。旧断言里的
+    `setPresentation?.(state.graphMultilevel.presentation)`（裸 presentation 直传）已不存在 ⇒ 按真实实现钉住：
+    必须走包装函数、且裸直传不得复活（不放松"degree 只走 Presentation、不进 VM"的原意）。
+    """
     app = APP_JS.read_text(encoding="utf-8")
     mount = MOUNT.read_text(encoding="utf-8")
     assert "presentation: state.graphMultilevel.presentation" in app
-    assert "setPresentation?.(state.graphMultilevel.presentation)" in app
+    # 投影包装函数存在：entry.presentation + stationProjection → renderer presentation（带 groups/links/metadata）
+    assert "function multilevelRenderPresentationFor(entry, projection)" in app
+    assert "projection?.visibleGroupIds" in app and "projection?.visualLinks" in app
+    # 三处 setPresentation 都经包装：station 刷新 / apply 站点 / 首帧 bootstrap
+    assert "mounted.setPresentation(multilevelRenderPresentationFor(entry, projection))" in app
+    assert "const renderPresentation = multilevelRenderPresentationFor(entry, stationProjection);" in app
+    assert "mounted.setPresentation(renderPresentation);" in app
+    assert "state.graphMultilevel.mounted.setPresentation?.(" in app
+    assert "multilevelRenderPresentationFor(rootProbeEntry, rootProjection)" in app
+    # 裸 presentation 直传不得复活（否则投影 metadata 丢失；只断言两种旧写法不存在，不加宽）
+    assert "setPresentation?.(state.graphMultilevel.presentation)" not in app
+    assert "setPresentation(state.graphMultilevel.presentation)" not in app
     assert "setPresentation(" in mount
     renderer = RENDERER.read_text(encoding="utf-8")
     assert "degrees" in renderer

@@ -513,18 +513,24 @@ def test_loop_writes_through_the_write_tool_in_one_turn(kb: Path) -> None:
             text_step("已写入。"),
         ]
     )
+    sidecar_path = kb / ".memoria" / "sidecars" / "neural-network.memoria.yaml"
+    sidecar_before = sidecar_path.read_bytes() if sidecar_path.exists() else None
     loop = AgentLoop(provider=provider, tools=registry, approval=DefaultApprovalPolicy())
 
     result = loop.run("给感知机建档")
 
     writes = [call for call in result.tool_calls if call.name == PROPOSE_TOOL_NAME]
     assert writes and writes[0].is_error is False, writes[0].content
-    assert writes[0].content.startswith("**已写入**")
-    # 侧车真的落盘了（"KP 只认 sidecar"：没有 sidecar 就等于没建点）
-    assert (kb / ".memoria" / "sidecars" / "neural-network.memoria.yaml").is_file()
-    # 审计落在**这次会话**里（不是 ui-plan 伪会话）
-    audit = (kb / ".memoria" / "agent" / "sessions" / "session-write-1.jsonl").read_text(encoding="utf-8")
-    assert "capability/apply" in audit
+    assert "未写入知识库" in writes[0].content
+    assert "proposal_id" in writes[0].content
+    assert "human_confirm_required" in writes[0].content
+    # WP2 plan-only：propose 只生成 proposal，不写 sidecar、不产生 apply 审计。
+    assert (sidecar_path.read_bytes() if sidecar_path.exists() else None) == sidecar_before, \
+        "propose 不得改 sidecar"
+    proposal_files = list((kb / ".memoria" / "agent" / "proposals").rglob("proposal.json"))
+    assert proposal_files, "propose_write 应持久化 proposal"
+    assert not (kb / ".memoria" / "agent" / "sessions" / "session-write-1.jsonl").exists() or \
+        "capability/apply" not in (kb / ".memoria" / "agent" / "sessions" / "session-write-1.jsonl").read_text(encoding="utf-8")
 
 
 # —— ⑦ 只读工具零写入 ——

@@ -184,14 +184,17 @@ def _invoke(kb: Path, name: str, **arguments: Any):
 
 
 def test_rebuild_manifest_round_trip_through_the_real_tool(kb: Path) -> None:
-    """它**没有 `file`** ⇒ 不必先读（读后写闸按 `file` 收目标）；一次调用即落盘。"""
+    """它**没有 `file`** ⇒ 不必先读（读后写闸按 `file` 收目标）；WP2 plan-only：只生成提案，不落盘。"""
+    before = audit_manifest_diff(str(kb))["summary"]["warning_count"]
     written = _invoke(
         kb, PROPOSE_TOOL_NAME, intent="清单陈旧，重建一次",
         ops=[{"op": "rebuild_manifest", "op_id": "o1"}],
     )
     assert written.is_error is False, written.content
-    assert written.content.startswith("**已写入**"), written.content
-    assert audit_manifest_diff(str(kb))["summary"]["warning_count"] == 0
+    assert "未写入知识库" in written.content
+    assert "proposal_id" in written.content
+    assert "human_confirm_required" in written.content
+    assert audit_manifest_diff(str(kb))["summary"]["warning_count"] == before, "propose 不得改 manifest"
 
 
 def test_propose_tool_documents_rebuild_manifest(kb: Path) -> None:
