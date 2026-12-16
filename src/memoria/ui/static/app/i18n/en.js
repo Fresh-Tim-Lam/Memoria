@@ -2254,4 +2254,24 @@
       close: "Close",
     },
   });
+  // ═════ appended 2026-12-16, 0.4.19 PATCH: startup "model endpoint not configured" prompt (agent.modelSetup.*)
+  // Reuses the existing `agent.` namespace (no new prefix); appended at EOF so earlier line anchors do not drift.
+  Object.assign(g.MEMORIA_LOCALES["en"].agent, {
+    modelSetup: {
+      title: "Set up model endpoint",
+      desc: "No model endpoint is configured yet. Fill it in to start chatting, or configure it later in Settings → Agent.",
+      baseUrl: "Model endpoint (base_url)",
+      baseUrlPh: "e.g. https://api.deepseek.com or http://127.0.0.1:11434/v1",
+      baseUrlHint: "Required. For a local model, use its local address. Takes effect as soon as you save.",
+      apiKey: "API Key",
+      apiKeyPh: "Leave empty for local models",
+      apiKeyHint: "Optional. Sent once when you click Save; it will never be shown in the UI or logs afterwards.",
+      later: "Later",
+      settings: "Open settings",
+      save: "Save",
+      saving: "Saving…",
+      close: "Close",
+      saveFailed: "Could not save. Check the endpoint address and try again.",
+    },
+  });
 })(typeof window !== "undefined" ? window : globalThis);

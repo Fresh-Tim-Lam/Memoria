@@ -2148,4 +2148,24 @@
       close: "关闭",
     },
   });
+  // ═════ 2026-12-16 0.4.19 PATCH：冷启动「模型端点未配置」提醒（agent.modelSetup.*）═════
+  // 沿用既有 `agent.` 区域前缀（不新增前缀/不改登记表）；末尾追加 ⇒ 上方行号锚点零漂移
+  Object.assign(g.MEMORIA_LOCALES["zh-CN"].agent, {
+    modelSetup: {
+      title: "配置模型端点",
+      desc: "还没有配置模型端点。填好后就能使用对话；也可以稍后去「设置 → Agent」里配置。",
+      baseUrl: "模型端点（base_url）",
+      baseUrlPh: "例如 https://api.deepseek.com 或 http://127.0.0.1:11434/v1",
+      baseUrlHint: "必填。本地模型请填本机地址；保存后立即生效。",
+      apiKey: "API Key",
+      apiKeyPh: "本地模型可留空",
+      apiKeyHint: "可选。只在你点「保存」时提交一次，之后不会在界面或日志里回显。",
+      later: "稍后",
+      settings: "去设置",
+      save: "保存",
+      saving: "保存中…",
+      close: "关闭",
+      saveFailed: "保存失败，请检查端点地址后重试",
+    },
+  });
 })(typeof window !== "undefined" ? window : globalThis);

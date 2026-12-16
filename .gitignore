@@ -49,6 +49,20 @@ venv/
 # 敏感数据
 GH_TOKEN
 config/agent.json
+# 0.4.19 审计补强：配置/密钥文件兜底（保留 README 与 *.example 模板；不删上面既有行）
+/config/*.json
+!/config/*.example.json
+!/config/example.json
+!/config/sample.json
+/config/*.local.*
+/config/secrets*
+/.env
+/.env.*
+!/.env.example
+*.key
+*.pem
+*.p12
+*.pfx
 
 # 模型缓存
 models/

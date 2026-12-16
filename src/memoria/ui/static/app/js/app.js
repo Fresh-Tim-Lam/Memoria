@@ -24179,3 +24179,64 @@ async function call(fn, ...args) {
   });
 })();
 
+/* ═══════════════════════════════════════════════════════════════════════════════
+   2026-12-16 0.4.19 PATCH：启动「模型端点未配置」提醒（app.js 只做**引入 + 首屏 ready 后调用**）
+   · 为什么动态注入而不是 index.html 加 <script>：不占首屏关键路径、零 index.html 行漂移；
+     模块自带原生 <dialog> + 检测/重试/保存逻辑（见 js/model-setup-modal.js）。
+   · 「首屏 ready」= 既有 bootUX 撤掉 `html.-booting`（首个文档打开 / 8s 兜底）；
+     ready 后下一拍才注入 + 检测 ⇒ 不阻塞 KB / 编辑器 / 首屏首帧。
+   · 任何失败（模块加载失败/检测失败）都静默：提醒失败绝不影响主流程。
+   ═══════════════════════════════════════════════════════════════════════════════ */
+(function memoriaModelSetupBoot() {
+  var started = false;
+  function booted() {
+    return !document.documentElement.classList.contains("-booting");
+  }
+  function invoke() {
+    if (started) return;
+    started = true;
+    var run = function () {
+      try {
+        if (window.MemoriaModelSetup && typeof window.MemoriaModelSetup.maybePrompt === "function") {
+          window.MemoriaModelSetup.maybePrompt();
+        }
+      } catch (_e) { /* 提醒失败不影响主流程 */ }
+    };
+    if (window.MemoriaModelSetup) { run(); return; }
+    try {
+      var s = document.createElement("script");
+      s.id = "memoria-model-setup-script";
+      s.src = "/app/js/model-setup-modal.js";
+      s.async = true;
+      s.onload = run;
+      s.onerror = function () { /* 加载失败：静默 */ };
+      document.head.appendChild(s);
+    } catch (_e2) { /* 注入失败：静默 */ }
+  }
+  function schedule() {
+    if (booted()) { setTimeout(invoke, 0); return; }
+    var done = false;
+    var mo = null;
+    function check() {
+      if (done || !booted()) return;
+      done = true;
+      if (mo) mo.disconnect();
+      setTimeout(invoke, 0);
+    }
+    if (typeof MutationObserver === "function") {
+      mo = new MutationObserver(check);
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    }
+    // 兜底：即使 -booting 标记异常（例如被别的脚本清掉前已 ready），也不无限等
+    setTimeout(function () {
+      if (done) return;
+      if (window.__memoriaBootReady || booted()) { check(); return; }
+      done = true;
+      if (mo) mo.disconnect();
+      invoke();
+    }, 9000);
+  }
+  if (document.readyState === "complete") schedule();
+  else window.addEventListener("load", schedule, { once: true });
+})();
+
