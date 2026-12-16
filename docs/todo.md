@@ -470,3 +470,30 @@
 | 4 | 回滚/收尾 | Lead/release-manager/todo-owner | 发版前写回滚预案（未 push：删本地 tag+reset；已 push：删远端 tag/Release+恢复 0.4.18+notes 标撤回）；record 落盘；§29 收口 |
 
 **需人/Lead 裁决**：D1 0.4.19 是否携带 117 commits/写路径；D2 小窗未设置判据（`base_url`/`has_key`；无 key 本地端点如 Ollama 是否支持、`稍后` 是否仅本次）；D3 `.gitignore` 范围与 push 前扫描脚本是否本版落地；D4 是否补 0.4.18 追溯 record；D5 live KB 写 HOLD 本版不解除。
+
+***
+
+## 30. 0.4.20 发布前范围与顺序（PATCH：仅修 frameless 启动死锁；2026-12-16）
+
+> 📅 2026-12-16｜**状态：规划中（未发版；版本文件仍 0.4.19）**｜用户已确认 **0.4.20（PATCH，含远端发布）**，修复 0.4.19 黑屏；**只修 frameless 启动死锁，不夹带图谱革命/写路径新变更**。
+> **范围**：`v0.4.19..HEAD` 仅 `85e25fbb`（`fix(shell): dispatch frameless setup to UI thread`，`pywebview.py` + `tests/test_pywebview_shell.py`）+ `abd61d71`/`baa678b3`（0.4.19 release docs）。0.4.20 代码 = `85e25fbb`；其余为版本/notes/record 文档。**不做**图谱革命、写路径新变更/live KB 写入、模型小窗/密钥新功能、0.5/P08、其他修复（不夹带）。
+> **黑屏根因**：`pywebview.start(func)` 后台线程 `_post_launch` 直接调 `_apply_frameless_native`，跨线程操作 WinForms 原生窗口（MinMaxBox/subclass/SetWindowLongW/SetWindowPos）⇒ 主 UI 线程死锁（`Responding=False`、`IsHungAppWindow=True`）；`base_url=""`/模型配置/前端 dialog 均非根因（`backend-diagnosis.md` `0e9c5966…`）。
+> **修复**：后台不再直接改原生窗口；`_dispatch_frameless_to_ui` 用 `BeginInvoke` 投递到 UI 线程；超时 5s/投递或回调/步骤异常 ⇒ fail-open 恢复原生标题栏、不阻塞启动；`frameless-ok.txt` 留痕；`tests/test_pywebview_shell.py` 6 条（`FINAL-BLACK-SCREEN-FIX.md` `184ca591…`）。真机隔离：`Responding=True`、非黑屏、小窗可见、稍后/重启正常（保存/去设置未重复点击，由 0.4.19 model-setup 27 PASS 覆盖）。
+> **验证**：`full-pytest-after-fix.log` → **2397 passed / 8 skipped / 1 warning**（250.86s；0.4.19 为 2391/8，+6 shell 回归）；`test_pywebview_shell.py` 6 passed；相关 49 passed。
+> **当前时点**：版本 0.4.19；本地 `v0.4.20` 空；`0.4.20-notes.md` 不存在；**远端 tag 本次 `ls-remote` 失败（exit 128，连接重置）⇒ 未确认，发版前必须重查**；若远端已存在 ⇒ 停止不覆盖。
+> **0.4.19 已带走（勿重复/不夹带）**：启动模型设置小窗、密钥/`.gitignore` 审计补强、图谱-agent 写路径（隔离 KB）、图谱权威/导航/展示修复（119 commits）；known debts：live KB HOLD、0.5 未交付、P08 未实现；0.4.20 不解决这些，notes 保留披露。
+> **详情（根因/修复/门禁命令/回滚表/0.4.19 已带走项/证据 sha）** → [artifacts/agent/release-0.4.20-plan.md](../artifacts/agent/release-0.4.20-plan.md)。
+
+| 阶段 | 项 | 状态/动作 | 验收/门禁 |
+|---|---|---|---|
+| 0 | 范围冻结 | 确认 0.4.20 = `85e25fbb` + release docs；无其他 src/test 变更 | `v0.4.19..HEAD` 清单；显式路径提交（禁 `git add -A`/不卷 AAA_Vocab） |
+| 1 | 黑屏修复验证 | 待复跑：`test_pywebview_shell.py` 6 passed；全量 `pytest -q` 2397/8；`py_compile` | 全绿证据日志；无新增失败；修复不改 JS/交互 |
+| 1 | 真机隔离复验 | 待做：`base_url=""` + `MEMORIA_FRAMELESS=1` + 非真实 key；0.4.20 构建 | `Responding=True`；非黑屏；小窗可见；稍后/重启正常；`frameless-ok.txt`；截图 |
+| 2 | 版本三查/notes | Lead（L4）+ release-manager | `__version__.py`/`version.md §1`/`Package/VERSION` = 0.4.20；`0.4.20-notes.md` 标题严格 `Memoria v0.4.20`、EN→ZH、双语造价段、黑屏事故/范围/known debts |
+| 2 | 打包/门禁 | Lead | `build_release.cmd --no-clean` → full/lite zip → manifest → format gate（E 项）→ `check_release_secrets.py --mode all` → 资产 sha 记录 |
+| 2 | preflight + 远端 tag | Lead + github-ops | `--phase pre --offline`/联网 pre；**重跑 `git ls-remote --tags origin v0.4.20` 必须为空**；`v0.4.19`/`v0.4.18` 不移动 |
+| 3 | 远端发布 | github-ops（唯一远程写） | tag `v0.4.20`；full+lite 上传（Asia/Shanghai 窗口规则）；Release 非 draft 标题/正文=notes；`--phase post` + `--verify-published` **9/9** |
+| 4 | 回滚/收尾 | Lead/release-manager/todo-owner | 发版前写回滚（未 push：删本地 tag/恢复 0.4.19/revert；已 push：删远端 tag/Release/资产+revert+恢复 0.4.19+notes 标撤回）；写 `0.4.20-release-record.md`；§30 收口 |
+
+> **远端 tag 预检备注**：本次审计（2026-12-16 19:07 左右）`git ls-remote --tags origin v0.4.20` 因网络 `curl 28` 失败（exit 128），**不等于"远端不存在"**；发版前必须联网重查；存在则停。
+> **回滚原则**：0.4.20 无 schema/数据迁移，KB 不变；回滚仅回退应用与版本；live KB 写 HOLD 不受影响；0.4.19 资产保留可回退；任何撤回先人授权、由 github-ops 执行远程删除、普通 `git revert` 不强推。
