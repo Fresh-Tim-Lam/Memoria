@@ -444,3 +444,29 @@
 > **顺序/并行**：WP2 → WP3 → WP4 → WP5 **串行**（写域重叠，禁止并行）；§27 读路径可与写路径并行，但**不同文件/不同写域**；同一文件（如 `tools/kb.py`）不可两边同时改。
 > **验收基线**：每包必须跑同一 checker + 定向 pytest + 隔离 KB fixture；旧 19 passed 与旧 `assoc-nav-live` 不得当当前验收；`PENDING_BACKEND/PENDING_FIELDS` 必须带 decision/owner/expiry，gate 不得宣 PASS。
 > 详情（逐包范围/证据/风险/门禁命令/证据 sha）→ [artifacts/agent/graph-agent-write-path-plan-report.md](../artifacts/agent/graph-agent-write-path-plan-report.md)。**不新建任务**（任务板满）；**不改 §13/§26/§27**。
+
+***
+
+## 29. 0.4.19 发布前范围与顺序（PATCH，含远端发布；2026-12-16）
+
+> 📅 2026-12-16｜**状态：规划中（未发版；版本文件仍 0.4.18）**｜人已确认 **0.4.19 为 PATCH、不进 0.5、含远端发布**；新增要求：**启动检测模型设置（未设置弹小窗）** + **API key / push / 打包泄漏审计与 `.gitignore` 补强**。
+> **范围事实**：`v0.4.18..HEAD` 已有 **117 个未发布 commit**（图谱-agent 写路径 WP2–WP5、checker、权威字段/标签/导航、dev-annotator、docs）；0.4.19 若发当前 main 即包含它们（**是否携带须 Lead/人确认，见 D1**）；0.4.19 不是 0.5，0.5 图谱仍不交付。
+> **新增开发**：A1 启动模型设置检测小窗（`agent_get_config` 的 `base_url`/`has_key`，首屏后每进程一次、不阻塞、不泄密钥）；A2 密钥审计与 `.gitignore` 补强（当前 `config/agent.json` 已忽略且不在 git 历史；0.4.18 lite zip 过 FORMAT-GATE E 项；补 `config/*.json`、`.env`、`*.key/*.pem` 等兜底 + push 前 staged/tracked 扫描 + 13 个已知 `sk-` 误报白名单）。
+> **§12/§13 核对**：§13 活跃 54（✅11 / K2 30 / 🔄3 / ⏳7 / 💡1 / ⚠️1 / 🔴1）+ 归档 27 + 作废 27；§13 无未索引化（守卫 WARN 仅 §23/§25）；**§13 无 0.4.19 阻塞项**。§12 活跃 7（B2/B3/B6/B7/B8/C4/E3）+ **GATE-1** `scripts/check_ui_contract.py`；§12 不是发版门禁清单（门禁以 `release_preflight.py` + 0.4.11 checklist/历次 record 为准），不把 §12 开放项当 0.4.19 开发。
+> **0.4.18 已带走（勿重排）**：splash 单一可见蒙层（`app.css` + `tests/test_splash_animation.py` 18 passed）；0.4.17/16 rail、0.4.15 自动更新、0.4.14 C10、0.4.13 蒙层/长会话/E37/AG110 均已发布；**P08 与 0.5 图谱仍未交付**；0.4.18 **缺 release-record**（流程缺口，0.4.19 必写 record）。
+> **远端实测（2026-12-16）**：`git ls-remote --tags origin v0.4.19` 空、本地 `v0.4.19` 空、`0.4.19-notes.md` 不存在、版本文件 0.4.18 ⇒ pre 条件当前满足（发版前重查）。
+> **详情（117 commits 组成 / 密钥审计细项 / 启动小窗设计 / 全部门禁命令 / 回滚表 / D1–D5）** → [artifacts/agent/release-0.4.19-plan.md](../artifacts/agent/release-0.4.19-plan.md)。
+
+| 阶段 | 项 | 状态/动作 | 验收/门禁 |
+|---|---|---|---|
+| 0 | 范围冻结（D1） | Lead/人确认 0.4.19 是否携带 117 commits + 写路径；确认 A1/A2 | 决策记录；§29 更新 |
+| 1 | A1 启动模型设置小窗 | 待实现（agent-arch + UI + i18n） | 未配置→弹一次；已配置/环境变量→不弹；不阻塞/不泄 key；CDP + 定向测试；`check_ui_contract.py` 不新增违规 |
+| 1 | A2 密钥审计/.gitignore | 待补强（Lead + release-manager + verifier） | `.gitignore` 兜底；push 前扫描（白名单 13 误报）；full+lite zip FORMAT-GATE E 项 PASS；红/绿自证；不打印 key |
+| 1 | A3 未发布内容验证 | 待验证（各 Owner + verifier） | **全量 pytest** + 写路径隔离 KB E2E + `check_graph_agent_rules.py --all` GREEN（当前写路径 RED 不得带进发布）+ 旧 19 passed 不回归 + `assoc-nav-live` 当前 HEAD |
+| 1 | A4 notes/record | 待写（release-manager/Lead） | 标题严格 `Memoria v0.4.19`；EN→ZH；双语造价段；known debts（P08/0.5）；record 含资产 sha/门禁/回滚 |
+| 2 | 版本三查 | Lead（L4） | `__version__.py`/`version.md §1`/`Package/VERSION` = 0.4.19 |
+| 2 | preflight + 打包 | Lead | `--phase pre --offline`/联网 pre → `build_release.cmd --no-clean` → full/lite zip → manifest/format gate（E 项）→ 资产 sha 记录 |
+| 3 | 远端发布 | github-ops（唯一远程写） | 仅显式路径提交（禁 `git add -A`/不卷 AAA_Vocab）；tag `v0.4.19`；上传窗口规则；Release 非 draft；`--phase post` + `--verify-published` **9/9**；旧 tag 不移动 |
+| 4 | 回滚/收尾 | Lead/release-manager/todo-owner | 发版前写回滚预案（未 push：删本地 tag+reset；已 push：删远端 tag/Release+恢复 0.4.18+notes 标撤回）；record 落盘；§29 收口 |
+
+**需人/Lead 裁决**：D1 0.4.19 是否携带 117 commits/写路径；D2 小窗未设置判据（`base_url`/`has_key`；无 key 本地端点如 Ollama 是否支持、`稍后` 是否仅本次）；D3 `.gitignore` 范围与 push 前扫描脚本是否本版落地；D4 是否补 0.4.18 追溯 record；D5 live KB 写 HOLD 本版不解除。
