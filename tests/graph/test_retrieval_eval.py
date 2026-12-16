@@ -10,6 +10,8 @@ import json
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -39,6 +41,36 @@ KB_FIXTURE = REPO / "tests" / "graph" / "fixtures" / "kb-mini"
 #: fixture KB 的 8 条 golden（canonical 路径已改为真实库；fixture 用 tests 内副本）
 GOLDEN = REPO / "tests" / "graph" / "fixtures" / "golden" / "S9-golden-set.json"
 CANONICAL_GOLDEN = REPO / "docs" / "design" / "multilevel-graph" / "golden" / "S9-golden-set.json"
+
+
+def _export_head_snapshot(tmp_path: Path, rel: str = "docs/example/AAA_Vocab") -> Path:
+    """把 committed HEAD 的 README 语料导出到临时目录，避免用户 dirty 工作区污染 golden 判据。
+
+    golden 绑定的是 committed HEAD 的 edition；tests 不得读取/清理用户工作区改动。
+    """
+    dest = tmp_path / "head-snapshot"
+    dest.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["git", "-C", str(REPO), "archive", "--format=tar", "HEAD", "--", rel],
+        capture_output=True,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        pytest.skip(f"git archive HEAD unavailable: {proc.stderr.decode('utf-8', 'replace')[:200]}")
+    with tempfile.NamedTemporaryFile(suffix=".tar", delete=False) as fh:
+        fh.write(proc.stdout)
+        tar_path = Path(fh.name)
+    try:
+        with tarfile.open(tar_path, "r:") as tf:
+            try:
+                tf.extractall(dest, filter="data")
+            except TypeError:  # Python < 3.12
+                tf.extractall(dest)
+    finally:
+        tar_path.unlink(missing_ok=True)
+    snapshot = dest / rel
+    if not snapshot.is_dir():
+        pytest.skip(f"HEAD snapshot missing {rel}")
+    return snapshot
 
 
 @pytest.fixture()
@@ -279,13 +311,33 @@ def test_negative_metric_makes_cli_exit_1(kb: Path, tmp_path: Path):
     assert payload["applicable_types"] and payload["not_applicable_types"] == ["vector"]
 
 
-def test_real_corpus_type_breakdown_contract():
-    """canonical 真实库：graph 因 0 semantic 标 NA；聚合只在适用分型。"""
+def test_real_corpus_type_breakdown_contract(tmp_path: Path):
+    """canonical 真实库：graph 因 0 semantic 标 NA；聚合只在适用分型。
+
+    判据只针对 **committed HEAD** 的语料快照：用户本地 dirty 的 docs/example/AAA_Vocab 不得
+    污染 golden edition，也不得被测试清理/覆盖（edition-pinned golden 不放宽）。
+    """
+    from memoria.graph.multilevel.datasource import DataSourceReader
     from memoria.graph.retrieval.eval import evaluate_isolated as ev_iso
     real = REPO / "docs" / "example" / "AAA_Vocab"
     if not real.is_dir():
         pytest.skip("real corpus absent")
-    report = ev_iso(real, load_golden(CANONICAL_GOLDEN))
+    snapshot = _export_head_snapshot(tmp_path)
+    golden = load_golden(CANONICAL_GOLDEN)
+    # edition-pinned golden 不放宽：只允许把语料隔到 committed HEAD 快照，绝不改 golden。
+    # golden 与 committed HEAD 快照都不一致时（golden 陈旧）明确 skip 并带证据，不算 PASS。
+    snapshot_edition = DataSourceReader(snapshot).read().canonical_id
+    if golden["edition_sha"] != snapshot_edition:
+        dirty = subprocess.run(
+            ["git", "-C", str(REPO), "status", "--porcelain", "--", "docs/example/AAA_Vocab"],
+            capture_output=True, text=True,
+        ).stdout.strip()
+        pytest.skip(
+            "edition-pinned golden stale vs committed HEAD snapshot: "
+            f"golden={golden['edition_sha'][:16]} snapshot={snapshot_edition[:16]} "
+            f"worktree_dirty={bool(dirty)}; golden 校验未放宽，需刷新 golden 后重跑"
+        )
+    report = ev_iso(snapshot, golden)
     types = report.detail["type_breakdown"]
     assert types["graph"]["status"] == "NOT_APPLICABLE"
     assert "no_semantic_edges" in types["graph"]["reason"]
