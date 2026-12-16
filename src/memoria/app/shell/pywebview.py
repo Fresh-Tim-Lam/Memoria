@@ -17,6 +17,10 @@ from memoria.presentation.api.ui import UIAPI
 from memoria.presentation.paths import UI_APP_INDEX
 from memoria.presentation.static_server import create_app
 
+# rev68：后台 post_launch 把 WinForms 原生改造 BeginInvoke 到 UI 线程后，最多等待
+# 这么长时间；超时/投递失败/步骤异常均 fail-open 到有标题栏窗口，不阻塞启动。
+_FRAMELESS_DISPATCH_TIMEOUT_S = 5.0
+
 
 def _startup_kb_path() -> str | None:
     return resolve_startup_kb_path()
@@ -45,6 +49,13 @@ def _debug_enabled() -> bool:
     return resolve_mode() == "dev"
 
 
+def _win_user32():
+    """可替换的 user32 入口（测试隔离 Win32 调用）。"""
+    import ctypes
+
+    return ctypes.windll.user32
+
+
 def _apply_frameless_native(window) -> None:
     """无边框窗口补齐原生窗口行为（同 Electron“隐藏标题栏”方案）：
     任务栏最小化/还原、最小化/还原渐变动画、最大化、Aero Snap、系统菜单。
@@ -58,9 +69,12 @@ def _apply_frameless_native(window) -> None:
     4. 标题栏拖动：前端检测拖拽 → RPC → PostMessage → WndProc（UI 线程）
        发起 ReleaseCapture + SendMessage(WM_NCLBUTTONDOWN, HTCAPTION)，原生拖动；
     5. WinForms 层：FormBorderStyle.None 默认 MinimizeBox=False，WndProc 会吞掉
-       任务栏发出的 SC_MINIMIZE/SC_MAXIMIZE，必须显式放行。"""
+       任务栏发出的 SC_MINIMIZE/SC_MAXIMIZE，必须显式放行。
+
+    rev68：本函数必须在 UI 线程执行（由 `_dispatch_frameless_to_ui` 通过
+    BeginInvoke 投递）。禁止后台线程直接调用；任何步骤异常都 fail-open 到有
+    标题栏窗口并写 diag，绝不等待/死锁。"""
     import ctypes
-    import time
     from ctypes import wintypes
 
     from memoria.app.window_win32 import (
@@ -68,7 +82,8 @@ def _apply_frameless_native(window) -> None:
         subclass_nccalcsize,
     )
 
-    user32 = ctypes.windll.user32
+    _diag("apply_frameless:start")
+    user32 = _win_user32()
     GWL_STYLE = -16
     WS_POPUP = 0x80000000
     WS_CAPTION = 0x00C00000
@@ -92,64 +107,242 @@ def _apply_frameless_native(window) -> None:
     ]
 
     try:
-        # pywebview 的 start(func) 在独立线程运行，与窗口创建并发；
-        # 轮询等待 native（BrowserForm）就绪（最多约 7.5 秒）
-        native = None
-        for _ in range(30):
-            native = window.native
-            if native is not None:
-                break
-            time.sleep(0.25)
+        native = window.native
         if native is None:
-            _diag("apply_frameless native-not-ready")
-            return
+            _diag("apply_frameless:fail-open native-not-ready")
+            raise RuntimeError("native-not-ready")
 
         hwnd = native.Handle.ToInt64()
-        steps: list[str] = []
-        steps.append(f"hwnd=0x{hwnd:x}")
+        steps: list[str] = [f"hwnd=0x{hwnd:x}"]
 
         # 1) WinForms 放行最小化/最大化（否则 WndProc 吞掉任务栏命令）
         try:
             native.MinimizeBox = True
             native.MaximizeBox = True
             steps.append("minmaxbox=1")
+            _diag("step:minmax ok")
         except Exception as exc:  # noqa: BLE001
-            steps.append(f"minmaxbox=ERR:{exc}")
+            _diag(f"step:minmax fail error={exc}")
+            raise
 
         # 2) 先安装 WndProc 子类（NCCALCSIZE→0 + 原生标题栏拖动），
         #    再改样式并触发 FRAMECHANGED，保证重新计算非客户区时子类已生效
         try:
             nc_ok = subclass_nccalcsize(window)
-            steps.append(f"nccalc={nc_ok}")
+            if not nc_ok:
+                raise RuntimeError("subclass_nccalcsize returned False")
+            steps.append("nccalc=True")
+            _diag("step:subclass ok")
         except Exception as exc:  # noqa: BLE001
-            nc_ok = False
-            steps.append(f"nccalc=ERR:{exc}")
+            _diag(f"step:subclass fail error={exc}")
+            raise
 
         # 3) Win32 样式：标准窗口（含 WS_CAPTION）+ 边缘 resize + Aero Snap。
         #    清掉 WS_POPUP 让窗口成为标准覆盖窗口，DWM 才按常规窗口播放动画。
+        try:
+            style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+            style_new = style
+            style_new &= ~WS_POPUP
+            style_new |= (
+                WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
+                | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+            )
+            user32.SetWindowLongW(hwnd, GWL_STYLE, style_new)
+            user32.SetWindowPos(
+                hwnd, 0, 0, 0, 0, 0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
+            steps.append(f"style=0x{style_new:08x} popup={(style & WS_POPUP) != 0}->{(style_new & WS_POPUP) != 0}")
+            _diag("step:setpos ok")
+        except Exception as exc:  # noqa: BLE001
+            _diag(f"step:setpos fail error={exc}")
+            raise
+
+        # 4) 保留 DWM 边框渲染（圆角/阴影/边框），显式请求 Win11 圆角。
+        #    标题栏视觉由 WM_NCCALCSIZE→0 消除，不设 DWMNCRP_DISABLED
+        try:
+            corners_ok = enable_rounded_corners(window)
+            steps.append(f"corners={corners_ok}")
+        except Exception as exc:  # noqa: BLE001
+            steps.append(f"corners=ERR:{exc}")
+
+        # 文件诊断：记录无边框改造执行的完整步骤（追加，勿覆盖 run 早期日志）
+        _diag("apply_frameless " + " ".join(steps))
+        _diag("apply_frameless:done")
+    except Exception as exc:  # noqa: BLE001
+        _diag(f"apply_frameless:fail-open error={exc}")
+        raise
+
+
+def _restore_native_titlebar(window) -> bool:
+    """fail-open：尽力恢复标准标题栏（去子类化 + 标准 WS_CAPTION 样式）。
+
+    只在投递/执行失败时调用；Win32 SetWindowPos 使用 SWP_ASYNCWINDOWPOS，
+    避免在极端 UI 线程不健康时再次阻塞启动。"""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = _win_user32()
+    native = getattr(window, "native", None)
+    if native is None:
+        return False
+    try:
+        hwnd = int(native.Handle.ToInt64())
+    except Exception:  # noqa: BLE001
+        return False
+    GWL_STYLE = -16
+    WS_POPUP = 0x80000000
+    WS_CAPTION = 0x00C00000
+    WS_SYSMENU = 0x00080000
+    WS_THICKFRAME = 0x00040000
+    WS_MINIMIZEBOX = 0x00020000
+    WS_MAXIMIZEBOX = 0x00010000
+    SWP_NOSIZE = 0x0001
+    SWP_NOMOVE = 0x0002
+    SWP_NOZORDER = 0x0004
+    SWP_NOACTIVATE = 0x0010
+    SWP_FRAMECHANGED = 0x0020
+    SWP_ASYNCWINDOWPOS = 0x4000
+    try:
+        from memoria.app.window_win32 import _WNDPROC_CALLBACKS
+
+        entry = _WNDPROC_CALLBACKS.pop(hwnd, None)
+        if entry:
+            old_proc, _ = entry
+            set_ptr = getattr(user32, "SetWindowLongPtrW", None)
+            if set_ptr is not None:
+                set_ptr.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+                set_ptr.restype = ctypes.c_ssize_t
+                set_ptr(hwnd, -4, old_proc)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         style = user32.GetWindowLongW(hwnd, GWL_STYLE)
-        style_new = style
-        style_new &= ~WS_POPUP
-        style_new |= (
-            WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
-            | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+        style_new = (style & ~WS_POPUP) | (
+            WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
         )
         user32.SetWindowLongW(hwnd, GWL_STYLE, style_new)
         user32.SetWindowPos(
             hwnd, 0, 0, 0, 0, 0,
-            SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
         )
-        steps.append(f"style=0x{style_new:08x} popup={(style & WS_POPUP) != 0}->{(style_new & WS_POPUP) != 0}")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
-        # 4) 保留 DWM 边框渲染（圆角/阴影/边框），显式请求 Win11 圆角。
-        #    标题栏视觉由 WM_NCCALCSIZE→0 消除，不设 DWMNCRP_DISABLED
-        corners_ok = enable_rounded_corners(window)
-        steps.append(f"corners={corners_ok}")
 
-        # 文件诊断：记录无边框改造执行的完整步骤（追加，勿覆盖 run 早期日志）
-        _diag("apply_frameless " + " ".join(steps))
+def _fail_open_frameless(window, reason: str) -> None:
+    """fail-open：放弃无边框改造，回退有标题栏窗口，记录 diag。"""
+    _diag(f"frameless:fail-open reason={reason}")
+    try:
+        ok = _restore_native_titlebar(window)
+        _diag(f"frameless:fail-open titlebar_restore={ok}")
     except Exception as exc:  # noqa: BLE001
-        _diag(f"apply_frameless failed: {exc}")
+        _diag(f"frameless:fail-open restore-error={exc}")
+
+
+def _make_ui_delegate(callback):
+    """构造可交给 WinForms BeginInvoke 的 .NET delegate（测试环境返回普通函数）。"""
+    try:
+        from System import Action  # pythonnet
+
+        return Action(callback)
+    except Exception:  # noqa: BLE001
+        try:
+            from System.Windows.Forms import MethodInvoker  # pythonnet
+
+            return MethodInvoker(callback)
+        except Exception:  # noqa: BLE001
+            return callback
+
+
+def _wait_for_native(window, timeout_s: float):
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    while True:
+        try:
+            native = window.native
+        except Exception:  # noqa: BLE001
+            native = None
+        if native is not None:
+            return native
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.1)
+
+
+def _dispatch_frameless_to_ui(window, *, timeout_s: float | None = None) -> bool:
+    """把无边框 WinForms 原生操作投递到 UI 线程（BeginInvoke），失败/超时 fail-open。
+
+    返回 True 表示 UI 线程已执行完整无边框步骤；False 表示 fail-open，必须保持
+    有标题栏窗口且启动流程继续。"""
+    if timeout_s is None:
+        timeout_s = _FRAMELESS_DISPATCH_TIMEOUT_S
+    native = _wait_for_native(window, timeout_s=min(7.5, max(1.0, float(timeout_s))))
+    if native is None:
+        _diag("begin_invoke native-not-ready")
+        _fail_open_frameless(window, "native-not-ready")
+        return False
+
+    done = threading.Event()
+    state = {"started": False, "finished": False, "cancelled": False, "error": None}
+    call_thread = threading.get_ident()
+
+    def _ui_apply() -> None:
+        state["started"] = True
+        if state["cancelled"]:
+            _diag("apply_frameless:skip-cancelled")
+            done.set()
+            return
+        try:
+            _apply_frameless_native(window)
+            state["finished"] = True
+        except Exception as exc:  # noqa: BLE001
+            # _apply_frameless_native 已 fail-open；这里兜底记录并确保不逃逸
+            state["error"] = exc
+            _diag(f"apply_frameless:fail-open ui-exception={exc}")
+            _fail_open_frameless(window, f"ui-exception:{exc}")
+        finally:
+            done.set()
+
+    try:
+        invoke_required = bool(getattr(native, "InvokeRequired", False))
+        if invoke_required:
+            _diag(f"begin_invoke caller_thread={call_thread}")
+            delegate = _make_ui_delegate(_ui_apply)
+            native.BeginInvoke(delegate)
+        else:
+            # 已在 UI 线程（或测试 fake）：直接执行是线程安全的等价路径。
+            _diag(f"begin_invoke ui-thread caller_thread={call_thread}")
+            _ui_apply()
+    except Exception as exc:  # noqa: BLE001
+        _diag(f"begin_invoke failed error={exc}")
+        _fail_open_frameless(window, f"begin-invoke-error:{exc}")
+        return False
+
+    if not done.wait(timeout_s):
+        state["cancelled"] = True
+        _diag(f"begin_invoke timeout={timeout_s}")
+        _fail_open_frameless(window, "begin-invoke-timeout")
+        return False
+    if state["error"] is not None:
+        return False
+    return bool(state["finished"])
+
+
+def _post_launch(window, frameless: bool = True, *, dispatch_timeout_s: float | None = None) -> None:
+    """pywebview start(func) 的后台回调：只做无 UI 亲密操作，原生改造投递 UI 线程。"""
+    _post_launch_log("enter")
+    _disable_browser_accelerator_keys(window)
+    _post_launch_log("after_disable_keys")
+    frameless_ok = True
+    if frameless:
+        frameless_ok = _dispatch_frameless_to_ui(window, timeout_s=dispatch_timeout_s)
+        _post_launch_log("after_frameless" if frameless_ok else "after_frameless_fail_open")
+    # 兜底：确保主窗口可见并置前（打包态偶发“后台进程无窗口”）。
+    # fail-open 时只做极短检查，避免失败路径再次阻塞启动。
+    _ensure_window_visible(window, attempts=40 if frameless_ok else 2)
+    _post_launch_log("after_ensure_visible")
 
 
 def _own_top_level_windows():
@@ -277,10 +470,10 @@ def _diag(line: str) -> None:
             pass
 
 
-def _ensure_window_visible(window) -> None:
+def _ensure_window_visible(window, attempts: int = 40) -> None:
     """启动后即时兜底（一次）：尽量 Show 本进程窗口并落诊断。"""
     native = None
-    for _ in range(40):
+    for _ in range(max(1, int(attempts))):
         native = window.native
         if native is not None:
             break
@@ -527,18 +720,6 @@ def run() -> None:
         f"gui={getattr(window, 'gui', None) is not None}"
     )
 
-    def _post_launch(window_):
-        _post_launch_log("enter")
-        _disable_browser_accelerator_keys(window_)
-        _post_launch_log("after_disable_keys")
-        if frameless:
-            # 窗口创建并显示后补原生样式（HWND / native 就绪后再执行）
-            _apply_frameless_native(window_)
-            _post_launch_log("after_frameless")
-        # 兜底：确保主窗口可见并置前（打包态偶发"后台进程无窗口"）
-        _ensure_window_visible(window_)
-        _post_launch_log("after_ensure_visible")
-
     _start_dev_window_monitor(window)
     # 开发态常驻批注看板：直接 `python app.py` 启动也必须出现，且不依赖 CDP 端口。
     try:
@@ -554,7 +735,7 @@ def run() -> None:
     threading.Thread(target=_watch_window_visible, args=(window,), daemon=True).start()
 
     _diag("run webview.start begin")
-    webview.start(lambda: _post_launch(window), debug=_debug_enabled())
+    webview.start(lambda: _post_launch(window, frameless), debug=_debug_enabled())
 
 
 def main() -> None:
